@@ -725,7 +725,8 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
     except GymError as failure:
         with system_scope(ws) as c:
             c.execute(
-                "UPDATE results.v4_runs SET state='failed',finished_at=clock_timestamp(),progress=%s WHERE id=%s",
+                "UPDATE results.v4_runs SET state='failed',finished_at=clock_timestamp(),progress=%s "
+                "WHERE id=%s AND state IN ('queued','running')",
                 (Jsonb({"stage": "Failed", "error": failure.message}), run["id"]),
             )
         return
@@ -754,7 +755,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
             judge_fn = _judge_fn(c, ws, run, judge, clients, configured)
             graded_with = _graded_with(run, pins, judge)
             for done, row in enumerate(queued, 1):
-                # A cancelled run starts no new episode (stats.cancel marks it failed with who cancelled it).
+                # A cancelled run starts no new episode.
                 if c.execute("SELECT state FROM results.v4_runs WHERE id=%s", (run["id"],)).fetchone()["state"] \
                         != "running":
                     return
@@ -838,7 +839,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
         with system_scope(ws) as c:
             c.execute(
                 "UPDATE results.v4_runs SET state='failed',finished_at=clock_timestamp(),progress=%s "
-                "WHERE id=%s AND state<>'failed'",
+                "WHERE id=%s AND state NOT IN ('failed','cancelled')",
                 (Jsonb({"stage": "Failed", "error": message}), run["id"]),
             )
 

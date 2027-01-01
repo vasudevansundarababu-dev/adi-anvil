@@ -41,6 +41,8 @@ type Status = {
   export_requests?: ExportRequest[];
 };
 type ViewProps = { s: Status; admin: boolean; busy: boolean; act: (action: string, body: unknown) => Promise<unknown> };
+type Calibration = { work: { step: string; status: string; gap?: string }[];
+  dataset?: { version: number; count: number } };
 
 export function LibraryGrading({ project, view }: { project: string; view: 'rules' | 'data' | 'calibration' }) {
   const { ws, me } = useGym();
@@ -49,7 +51,7 @@ export function LibraryGrading({ project, view }: { project: string; view: 'rule
   const status = useData<Status>(admin || me.profile === 'rl_engineer' ? path : null);
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const [busy, setBusy] = useState(false);
-  const [calibration, setCalibration] = useState<{ step: string; status: string; gap?: string }[] | null>(null);
+  const [calibration, setCalibration] = useState<Calibration | null>(null);
 
   async function act(action: string, body: unknown) {
     setBusy(true);
@@ -80,10 +82,13 @@ export function LibraryGrading({ project, view }: { project: string; view: 'rule
         return <section>
           <h4>Judge calibration</h4>
           <Button disabled={busy || !!s.blockers?.length} onClick={async () => {
-            const result = await act('prepare-calibration', {}) as { work?: typeof calibration } | null;
-            if (result?.work) setCalibration(result.work);
+            setCalibration(null);
+            const result = await act('prepare-calibration', {}) as Calibration | null;
+            if (result) setCalibration(result);
           }}>Prepare judge calibration</Button>
-          {!!calibration?.length && <ul>{calibration.map((step) =>
+          {calibration?.dataset && <p role="status">Calibration source is data set v{calibration.dataset.version}, {calibration.dataset.count}{' '}
+            {calibration.dataset.count === 1 ? 'application' : 'applications'} (newest ready for a run with cases eligible for calibration).</p>}
+          {!!calibration?.work.length && <ul>{calibration.work.map((step) =>
             <li key={step.step}>{step.step} · {step.status} {step.gap}</li>)}</ul>}
         </section>;
       }

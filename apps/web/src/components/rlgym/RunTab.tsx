@@ -168,7 +168,7 @@ function RunList({ base, project }: { base: string; project: string }) {
         { id: 'name', label: 'Run name', searchable: true }, { id: 'model', label: 'Model', searchable: true },
         { id: 'suite', label: 'Suite' }, { id: 'records', label: 'Records' }, { id: 'progress', label: 'Progress' },
         { id: 'scores', label: 'Running scores' }, { id: 'started', label: 'Started' }, { id: 'pdf', label: 'PDF' }]}
-      filters={[{ columnId: 'state', label: 'State', options: ['queued', 'running', 'graded', 'failed'] }]}
+      filters={[{ columnId: 'state', label: 'State', options: ['queued', 'running', 'graded', 'failed', 'cancelled'] }]}
       draw={(row, column) => {
         const run = items.find((item) => item.id === row.id);
         if (column.id === 'pick') return run?.state === 'graded' ? <input type="checkbox"

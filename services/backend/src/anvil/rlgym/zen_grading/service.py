@@ -567,9 +567,6 @@ def _project_case_kinds(ctx, project):
 
 def _dataset_cases(ctx, project, dataset_version_id):
     """Load answers from a saved dataset's pinned restore or its legacy case records."""
-    from anvil.rlgym.catalog import datasets
-    from anvil.rlgym.zen_grading import whole_case
-
     row = ctx.c.execute(
         "SELECT document, sha256 FROM catalog.dataset_versions WHERE workspace_id=%s AND project_id=%s AND id=%s",
         (ctx.ws, project, dataset_version_id),
@@ -577,14 +574,22 @@ def _dataset_cases(ctx, project, dataset_version_id):
     require(row, "NOT_FOUND", "No such dataset version")
     require(jcs_sha256(row["document"]) == row["sha256"].strip(), "HASH_MISMATCH",
             "The dataset version failed verification")
+    return read_dataset_cases(ctx, project, row["document"])
+
+
+def read_dataset_cases(ctx, project, document):
+    """Read a verified dataset's selected cases from their pinned bank revision."""
+    from anvil.rlgym.catalog import datasets
+    from anvil.rlgym.zen_grading import whole_case
+
     # The dataset version pins the bank release its cases come from (as a suite's pin does); each case is read there
     # and checked against the bank's own fingerprint.
-    bank = row["document"].get("bank") or {}
+    bank = document.get("bank") or {}
     if datasets.snapshot_pin(bank):
-        return whole_case.read(ctx, project, row["document"])
+        return whole_case.read(ctx, project, document)
     release = bank.get("release_id")
     require(release, "CONFLICT", "This dataset version names no bank release.")
-    return [_bank_case(release, case, bank.get("revision")) for case in row["document"]["cases"]]
+    return [_bank_case(release, case, bank.get("revision")) for case in document["cases"]]
 
 
 def _bank_case(release, case, revision=None):

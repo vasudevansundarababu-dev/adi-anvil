@@ -69,12 +69,11 @@ export function RunPage({ run }: { run: string }) {
       const r = v.run;
       const e = v.overview.episodes;
       const total = e.queued + e.played + e.errored || 1;
-      const thisLane = v.lanes.find((lane) => lane.run_id === r.id);
       return <>
         <Link href={`/gym/projects/${r.project_id}/run/runs`}>← Back to the project's runs</Link>
         <small>Run · {when(r.created_at)} · started by {r.started_by_name} · {r.attempts} attempt{r.attempts === 1 ? '' : 's'}</small>
         <div className="between">
-          <h2>{r.name ?? `Run ${r.number}`} <span className="badge" data-s={r.state}>{thisLane?.stage === 'Cancelled'
+          <h2>{r.name ?? `Run ${r.number}`} <span className="badge" data-s={r.state}>{r.state === 'cancelled'
             ? 'Cancelled' : r.state}</span></h2>
           <div className="row">
             {me.profile === 'admin' && v.lanes.some((lane) => ACTIVE.has(lane.state)) && <Button disabled={cancelling}
@@ -107,7 +106,7 @@ export function RunPage({ run }: { run: string }) {
           <Table title="Lanes" emptyText="No lane."
             rows={v.lanes.map((lane) => ({ id: lane.run_id, values: { model: lane.model,
               progress: `${lane.done} of ${lane.total}`, now: '—', spend: usd(lane.spend.cost_usd),
-              state: lane.state === 'queued' ? 'Queued for a run slot' : lane.stage === 'Cancelled' ? 'Cancelled'
+              state: lane.state === 'queued' ? 'Queued for a run slot' : lane.state === 'cancelled' ? 'Cancelled'
                 : lane.error ? `${lane.state}: ${lane.error}` : lane.stage ?? lane.state } }))}
             columns={[{ id: 'model', label: 'Model' }, { id: 'progress', label: 'Progress' },
               { id: 'spend', label: 'Spend so far' }, { id: 'state', label: 'State' }]}

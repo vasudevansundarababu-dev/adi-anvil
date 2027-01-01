@@ -76,6 +76,7 @@ export function modelLabel(run: Run) {
 export function progressText(run: Run) {
   const p = run.progress ?? {};
   if (run.state === 'queued') return 'Queued for a run slot';
+  if (run.state === 'cancelled') return p.error ?? 'Cancelled';
   if (run.state === 'failed') return `Failed${p.error ? `: ${p.error}` : ''}`;
   if (run.state === 'graded') return 'Graded';
   return p.total ? `${p.stage ?? 'Running'}: ${p.done ?? 0} of ${p.total} episodes` : (p.stage ?? 'Running');
@@ -114,7 +115,7 @@ export function SuiteRuns({ project, initialSuite }: { project: string; initialS
           { id: 'suite', label: 'Suite version' }, { id: 'model', label: 'Model', searchable: true },
           { id: 'attempts', label: 'Attempts' }, { id: 'progress', label: 'Progress' },
           { id: 'scores', label: 'Running scores' }, { id: 'by', label: 'Started by' }, { id: 'started', label: 'Started' }]}
-        filters={[{ columnId: 'state', label: 'State', options: ['queued', 'running', 'graded', 'failed'] }]}
+        filters={[{ columnId: 'state', label: 'State', options: ['queued', 'running', 'graded', 'failed', 'cancelled'] }]}
         draw={(row, column) => column.id === 'compare' ? (row.values.compare ? <input type="checkbox"
           aria-label={`Compare ${row.values.run}`} checked={picked.includes(row.id)}
           onChange={(event) => setPicked(event.target.checked ? [...picked, row.id]
@@ -271,6 +272,7 @@ export function SuiteRunPage({ run }: { run: string }) {
         </tbody></table>
         {active ? <Progress progress={{ state: 'running', words: progressText(r) }} />
           : r.state === 'failed' ? <Progress progress={{ state: 'failed', why: progressText(r) + '.' }} />
+            : r.state === 'cancelled' ? <p role="status">{progressText(r)}</p>
             : <Progress progress={{ state: 'done', produced: 'The run is graded. Its report is below.' }} />}
         {set && <SameSet project={r.project_id} run={r.id} set={set.id} />}
         {r.state === 'graded' && <Report run={r.id} />}

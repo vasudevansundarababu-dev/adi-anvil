@@ -26,15 +26,16 @@ def bank_cases(c, workspace_id, project_id, dataset_version_id=None, limit=CASES
 
     With the dataset version the evals are being made ready with (D-105), the cases are that dataset's own: facts from
     the Synthetic Bank snapshot it pins, right answers from the newest case proof of that same dataset. A V4
-    environment carries no cases (principle 7), so the environment's registry is read only when there is no dataset."""
+    environment carries no cases (principle 7). The legacy environment registry is used only for legacy versions."""
     if dataset_version_id:
         return _dataset_cases(c, workspace_id, project_id, dataset_version_id, limit)
     env = c.execute(
-        """SELECT version_id, registry FROM catalog.environment_readiness_jobs WHERE workspace_id=%s AND project_id=%s
+        """SELECT version_id, registry, release_id FROM catalog.environment_readiness_jobs WHERE workspace_id=%s AND project_id=%s
            AND state='succeeded' ORDER BY created_at DESC LIMIT 1""",
         (workspace_id, project_id),
     ).fetchone()
     require(env, "CONFLICT", "Make the environment ready first: the calibration set is written from its cases.")
+    require(not env["release_id"], "CONFLICT", "No usable data set for judge calibration. Make a project data set ready.")
     rows = integrations.registry_get(f"/versions/{env['version_id']}/cases", base=env["registry"]).get("cases") or []
     cases = []
     for row in rows[:limit]:

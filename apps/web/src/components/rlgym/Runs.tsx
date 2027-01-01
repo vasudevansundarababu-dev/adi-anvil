@@ -44,7 +44,7 @@ function CurrentRuns() {
         { id: 'model', label: 'Model', searchable: true }, { id: 'suite', label: 'Suite version' },
         { id: 'progress', label: 'Progress' }, { id: 'scores', label: 'Running scores' },
         { id: 'by', label: 'Started by' }, { id: 'started', label: 'Started' }]}
-      filters={[{ columnId: 'state', label: 'State', options: ['queued', 'running', 'graded', 'failed'] }]}
+      filters={[{ columnId: 'state', label: 'State', options: ['queued', 'running', 'graded', 'failed', 'cancelled'] }]}
       draw={(row, column) => {
         const run = items.find((item) => item.id === row.id);
         if (column.id === 'run') return <Link href={`/gym/suite-runs/${row.id}`}>{String(row.values.run)}</Link>;
