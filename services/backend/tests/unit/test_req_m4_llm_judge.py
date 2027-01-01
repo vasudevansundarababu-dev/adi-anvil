@@ -262,12 +262,14 @@ def test_req_m4_gemini_writes_for_claude_through_authoring(monkeypatch):
     monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
     writer = providers.writer_for(ANTHROPIC, "a" * 64, "bank")
     assert isinstance(writer, providers.AuthoringGeminiWriter) and writer.family == GOOGLE
-    text = writer.write({"case_id": "C1", "facts": {"amount": 9500}, "right_answer": "file"},
+    text = writer.write({"case_id": "C1", "step": "File case", "records_decisions": True,
+                         "facts": {"amount": 9500}, "right_answer": "file"},
                        [{"id": "p1", "text": "States the filing decision."}], [{"id": "p2", "text": "Cites dates."}])
     assert text == "Case C1 narrative."
     assert seen["url"] == "http://127.0.0.1:9/api/v1/integrations/rl-gym/calibration-narratives"
     assert seen["auth"] == "Bearer c4-anvil-export-test" and seen["key"].startswith("m4-writer-")
     assert seen["body"] == {"export_sha256": "a" * 64, "workspace": "bank", "facts": {"amount": 9500},
+                            "writer_contract": 2, "step": "File case", "records_decisions": True,
                             "right_answer": "file", "cover": ["States the filing decision."], "omit": ["Cites dates."]}
     assert writer.record() == {"family": GOOGLE, "provider": "vertex", "model": "gemini-3.8-flash",
                                "route": "authoring-vertex"}

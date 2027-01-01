@@ -1,5 +1,12 @@
 # Build status
 
+## Final SME calibration labels · A-612
+
+Each written narrative settles on the assigned SME's latest label. The calibration
+set and new exam receipts count labels that differ from the design, and run reports
+show the exam's recorded count. The link withdraws pending second-opinion batches.
+Spot-check handling and label revision pins continue to apply.
+
 ## Calibration label revisions · A-611
 
 The calibration link reads the SME's label revisions until Authoring acknowledges

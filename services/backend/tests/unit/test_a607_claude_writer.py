@@ -76,7 +76,8 @@ def test_writer_rejection_becomes_the_calibration_step_gap(monkeypatch):
         monkeypatch.setattr(calibration_set, "ensure_version", lambda *_: {
             "id": "judge-version", "document": {"points": [POINT]},
         })
-        monkeypatch.setattr(calibration_set, "latest_set", lambda *args: None if args[-1] == GOOGLE else {"id": "other"})
+        existing = {"id": "other", "document": {"writing": {"contract": 2}}}
+        monkeypatch.setattr(calibration_set, "latest_set", lambda *args: None if args[-1] == GOOGLE else existing)
         save = Mock()
         monkeypatch.setattr(calibration_set, "save_set", save)
 

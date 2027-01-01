@@ -20,6 +20,14 @@ from anvil.rlgym.plugins.contract import jcs_sha256
 log = logging.getLogger(__name__)
 PUSH = "/api/v1/integrations/rl-gym/calibration-batches"
 
+# A rewritten lineage starts fresh label batches; the old requests stay in history.
+CURRENT_LINEAGE = """NOT EXISTS (
+    SELECT 1 FROM catalog.judge_sets newer
+    WHERE newer.workspace_id=s.workspace_id AND newer.judge_version_id=s.judge_version_id
+      AND newer.judge_family=s.judge_family
+      AND (newer.document #>> '{writing,first_set_version}')::int > s.set_version
+)"""
+
 
 def _key():
     key = os.environ.get("RLGYM_AUTHORING_ANVIL_KEY") or os.environ.get("RLGYM_ANVIL_KEY")
@@ -49,10 +57,7 @@ def push(c, batch, transport=None):
                   (f"Authoring unreachable: {type(error).__name__}", batch["id"]))
         return None
     if r.status_code >= 300:
-        missing_second_author = batch["kind"] == "cross_check" and r.status_code == 409 and (
-            "No other author is on this project" in r.text or "SECOND_AUTHOR_MISSING" in r.text
-        )
-        final = missing_second_author or (400 <= r.status_code < 500 and r.status_code not in (408, 409, 429))
+        final = 400 <= r.status_code < 500 and r.status_code not in (408, 409, 429)
         c.execute(
             "UPDATE catalog.judge_batches SET attempts=attempts+1,last_error=%s,state=%s WHERE id=%s",
             (f"Authoring answered {r.status_code}: {r.text[:300]}", "refused" if final else "pending", batch["id"]),
@@ -92,8 +97,6 @@ def batch_approved(c, batch):
     pin = approval["receipt"].get(batch["judge_family"]) or {}
     if batch["kind"] == "spot_check":
         return any(label["batch_id"] == str(batch["id"]) for label in pin.get("label_revisions", ()))
-    if batch["kind"] == "cross_check" and batch["created_at"] > approval["created_at"]:
-        return False  # A second opinion for a revision discovered during approval handoff.
     if "set_version" in pin:
         return batch["set_version"] <= pin["set_version"]
     return batch["created_at"] <= approval["created_at"]  # Approval from before label revisions.
@@ -102,10 +105,11 @@ def batch_approved(c, batch):
 def requeue_refused(c, workspace_id, version_id):
     """Give the refused batches a new delivery attempt budget, using the stored requests and batch IDs."""
     c.execute(
-        """UPDATE catalog.judge_batches b SET state='pending',attempts=0,last_error=NULL
+        f"""UPDATE catalog.judge_batches b SET state='pending',attempts=0,last_error=NULL
            FROM catalog.judge_sets s
            WHERE b.workspace_id=%s AND s.workspace_id=b.workspace_id AND s.id=b.set_id
-             AND s.judge_version_id=%s AND b.state='refused' AND b.kind<>'cross_check'""",
+             AND s.judge_version_id=%s AND b.state='refused' AND b.kind<>'cross_check'
+             AND (b.kind='spot_check' OR {CURRENT_LINEAGE})""",
         (workspace_id, version_id),
     )
 
@@ -116,27 +120,30 @@ def tick(transport=None):
         for workspace in all_workspaces(c):
             ws = workspace["id"]
             set_scope(c, ws)
+            c.execute(
+                """UPDATE catalog.judge_batches SET state='withdrawn',last_error=NULL
+                   WHERE workspace_id=%s AND kind='cross_check' AND state='pending'""",
+                (ws,),
+            )
             pending = c.execute(
-                """SELECT b.*, s.judge_family, s.set_version, s.judge_version_id FROM catalog.judge_batches b
+                f"""SELECT b.*, s.judge_family, s.set_version, s.judge_version_id FROM catalog.judge_batches b
                    JOIN catalog.judge_sets s ON s.id=b.set_id AND s.workspace_id=b.workspace_id
                    JOIN catalog.judge_versions v ON v.id=s.judge_version_id AND v.workspace_id=b.workspace_id
                    JOIN projects.projects p ON p.workspace_id=v.workspace_id AND p.project_id=v.project_id
                    WHERE b.workspace_id=%s AND b.state='pending' AND b.attempts < 20 AND p.state<>'archived'
+                     AND b.kind<>'cross_check' AND (b.kind='spot_check' OR {CURRENT_LINEAGE})
                    ORDER BY b.created_at,b.id LIMIT 20 FOR UPDATE OF b SKIP LOCKED""",
                 (ws,),
             ).fetchall()
             for batch in pending:
-                if batch["kind"] != "cross_check":
-                    push(c, batch, transport)
-            failed_reads = set()
-            first_batches = []
+                push(c, batch, transport)
             for batch in c.execute(
                 """SELECT b.*, s.judge_family, s.set_version, s.judge_version_id FROM catalog.judge_batches b
                    JOIN catalog.judge_sets s ON s.id=b.set_id AND s.workspace_id=b.workspace_id
                    JOIN catalog.judge_versions v ON v.id=s.judge_version_id AND v.workspace_id=b.workspace_id
                    JOIN projects.projects p ON p.workspace_id=v.workspace_id AND p.project_id=v.project_id
                    WHERE b.workspace_id=%s AND b.state='delivered' AND p.state<>'archived'
-                     AND b.approval_reported_at IS NULL
+                     AND b.approval_reported_at IS NULL AND b.kind<>'cross_check'
                    ORDER BY s.judge_version_id,b.created_at,b.id""",
                 (ws,),
             ).fetchall():
@@ -147,39 +154,12 @@ def tick(transport=None):
                         report_approval(batch, transport)
                     # The final read after Authoring closes the batch catches edits made before it got the notice.
                     with c.transaction():
-                        saved = read_labels(c, ws, batch, transport)
+                        read_labels(c, ws, batch, transport)
                     if approved:
                         c.execute("UPDATE catalog.judge_batches SET approval_reported_at=clock_timestamp() WHERE id=%s",
                                   (batch["id"],))
-                    if batch["kind"] == "label" and (not approved or saved):
-                        first_batches.append(batch)
                 except (GymError, httpx.HTTPError) as error:
-                    if batch["kind"] == "label":
-                        failed_reads.add((batch["judge_version_id"], batch["judge_family"]))
                     log.warning("Reading calibration labels failed: %s", type(error).__name__)
-
-            for batch in pending:
-                if batch["kind"] != "cross_check" or (batch["judge_version_id"], batch["judge_family"]) in failed_reads:
-                    continue
-                set_row = c.execute("SELECT * FROM catalog.judge_sets WHERE id=%s", (batch["set_id"],)).fetchone()
-                needed = cal.cross_check_disagreements(c, ws, set_row)
-                if batch_approved(c, batch) or any(i["item_id"] not in needed for i in batch["request"]["items"]):
-                    c.execute("UPDATE catalog.judge_batches SET state='withdrawn',last_error=NULL WHERE id=%s",
-                              (batch["id"],))
-                else:
-                    push(c, batch, transport)
-
-            for batch in first_batches:
-                if (batch["judge_version_id"], batch["judge_family"]) not in failed_reads:
-                    second_opinions(c, ws, batch)
-
-
-def second_opinions(c, workspace_id, batch):
-    """A label that differs from the narrative's designed label goes to a different author on the same project."""
-    set_row = cal.sets.latest_set(c, workspace_id, batch["judge_version_id"], batch["judge_family"])
-    version = c.execute("SELECT * FROM catalog.judge_versions WHERE id=%s", (batch["judge_version_id"],)).fetchone()
-    request = batch["request"]
-    return cal.queue_cross_check(c, workspace_id, version, set_row, request["project_id"], request["task_ids"])
 
 
 _started = False

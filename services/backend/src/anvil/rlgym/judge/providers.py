@@ -21,6 +21,7 @@ from urllib.parse import quote, quote_plus
 import httpx
 
 from anvil.rlgym.common import GymError
+from anvil.rlgym.judge import writer_contract
 from anvil.rlgym.judge.families import ANTHROPIC, GOOGLE
 from anvil.rlgym.live.gateway import EXCERPT, scrub
 from anvil.workspace_costs import billed_cost, managed
@@ -191,7 +192,8 @@ class MockJudge(JudgeClient):
         digest = hashlib.sha256(text.encode()).hexdigest()[:12]
         out = []
         for pid, ptext in points:
-            sentence = next((s for s in re.split(r"(?<=\.)\s+|; ", text) if s.startswith(marker(ptext))), None)
+            markers = (marker(ptext), _writer_marker(ptext))
+            sentence = next((s for s in re.split(r"(?<=\.)\s+|; ", text) if s.startswith(markers)), None)
             match, quote = (1.0, sentence) if sentence is not None else (0.0, "")
             scripted = next(((w, m) for w, m in self.meaning.get(pid, ()) if w.casefold() in text.casefold()), None)
             if scripted:
@@ -213,8 +215,13 @@ class MockJudge(JudgeClient):
 
 
 def marker(point_text):
-    """How the mock writer opens the sentence that covers a point (the mock judge looks for it)."""
+    """The wording marker in existing mock run fixtures."""
     return "On " + point_text.rstrip(".").lower() + ":"
+
+
+def _writer_marker(point_text):
+    token = hashlib.sha256(point_text.encode()).hexdigest()[:12]
+    return f"For evidence {token},"
 
 
 def _claude_sampling(model, temperature):
@@ -292,19 +299,7 @@ def live_judge(family, model=None):
 
 # ---- Calibration writers -------------------------------------------------------------------------------------------
 
-WRITER_SYSTEM = (
-    "You write short case narratives for checking a grader. Use only the case facts given. Write plain prose of three "
-    "to eight sentences. Cover exactly the points listed under COVER and do not mention the points listed under OMIT. "
-    "Reply with the narrative only."
-)
-
-
-def writer_message(case, cover, omit):
-    return (
-        f"CASE FACTS:\n{json.dumps(case.get('facts', {}), sort_keys=True, default=str)}\n"
-        f"RIGHT ANSWER:\n{json.dumps(case.get('right_answer'), sort_keys=True, default=str)}\n"
-        "COVER:\n" + "\n".join(f"- {p['text']}" for p in cover) + "\nOMIT:\n" + "\n".join(f"- {p['text']}" for p in omit)
-    )
+WRITER_SYSTEM = writer_contract.SYSTEM + " Reply with the write-up text only."
 
 
 class MockWriter:
@@ -318,11 +313,12 @@ class MockWriter:
 
     def write(self, case, cover, omit):
         self.calls += 1
-        facts = case.get("facts") or {}
-        fact = ", ".join(f"{k} {v}" for k, v in sorted(facts.items())[:3]) or "the recorded facts"
-        lines = [f"Case {case['case_id']} was reviewed using {fact}."]
-        lines += [f"{marker(p['text'])} the record supports it for case {case['case_id']}." for p in cover]
-        return " ".join(lines)
+        case_token = hashlib.sha256(case["case_id"].encode()).hexdigest()[:12]
+        lines = [f"I reviewed the available records for case {case_token}."]
+        if case.get("records_decisions"):
+            lines.append("Decision: I kept the case disposition supported by the record.")
+        lines += [f"{_writer_marker(p['text'])} I used the case record." for p in cover]
+        return "\n".join(lines)
 
     def record(self):
         return {"family": self.family, "provider": self.provider, "model": self.model, "route": self.route}
@@ -348,6 +344,9 @@ class AuthoringGeminiWriter(MockWriter):
         body = {
             "export_sha256": self.export_sha256,
             "workspace": self.workspace,
+            "writer_contract": writer_contract.VERSION,
+            "step": case.get("step"),
+            "records_decisions": bool(case.get("records_decisions")),
             "facts": case.get("facts") or {},
             "right_answer": case.get("right_answer"),
             "cover": [p["text"] for p in cover],
@@ -357,7 +356,7 @@ class AuthoringGeminiWriter(MockWriter):
         headers = integrations._headers({"Idempotency-Key": key}, authoring=True)
         credentials = (headers.get("Authorization", "").removeprefix("Bearer "),)
         try:
-            with httpx.Client(timeout=90, trust_env=False) as client:
+            with httpx.Client(timeout=135, trust_env=False) as client:
                 reply = client.post(
                     integrations.forge_url() + "/api/v1/integrations/rl-gym/calibration-narratives",
                     headers=headers,
@@ -376,20 +375,25 @@ class AuthoringGeminiWriter(MockWriter):
             data = {}
         if not reply.is_success:
             detail = data.get("details")
-            if data.get("error") == "CALIBRATION_VERTEX_FAILED" and isinstance(detail, dict):
+            code = data.get("error") or data.get("code")
+            if reply.status_code == 422 and code == "CALIBRATION_NARRATIVE_INVALID":
+                # Authoring already retried. Only accept the fixed, prompt-free refusal messages.
+                reason = data.get("message")
+                if reason not in [writer_contract.CONTRACT[k] for k in writer_contract.CONTRACT if k.endswith("_reason")]:
+                    reason = writer_contract.CONTRACT["empty_reason"]
+                raise GymError("CALIBRATION_NARRATIVE_INVALID", reason)
+            if code == "CALIBRATION_VERTEX_FAILED" and isinstance(detail, dict):
                 raise _provider_failure(
                     "Google Gemini calibration writer", detail.get("status"), detail.get("code"), detail.get("message"),
                     credentials=credentials,
                 ) from None
             raise _provider_failure(
                 "Authoring request for the Google Gemini calibration writer",
-                reply.status_code, data.get("error"), data.get("message"), credentials=credentials,
+                reply.status_code, code, data.get("message"), credentials=credentials,
             ) from None
         self.model = data.get("model") or self.model
-        text = (data.get("text") or "").strip()
-        if not text:
-            raise GymError("CONTENT_BLOCKED", "Authoring returned an empty narrative.")
-        return text
+        text = data.get("text")
+        return text.strip() if isinstance(text, str) else ""
 
 
 class AnthropicWriter(MockWriter):
@@ -409,12 +413,14 @@ class AnthropicWriter(MockWriter):
         import anthropic
 
         client = anthropic.Anthropic(api_key=self._key, max_retries=0)
-        user = writer_message(case, cover, omit)
+        user = writer_contract.writer_message(case, cover, omit)
+        if case.get("revision_reason"):
+            user += f"\nRevise the write-up. {case['revision_reason']}"
         lines = user.splitlines()
         prompt_parts = [line.removeprefix("- ") for line in lines]
         # A rejection can quote an individual string from the JSON facts or answer.
-        _, facts, _, answer, *_ = lines
-        for value in re.findall(r'"(?:\\.|[^"\\])*"', f"{facts}\n{answer}"):
+        _, step, _, _, facts, _, answer, *_ = lines
+        for value in re.findall(r'"(?:\\.|[^"\\])*"', f"{step}\n{facts}\n{answer}"):
             prompt_parts.extend((value, json.loads(value)))
         reply = _anthropic_complete(
             client, self.model, WRITER_SYSTEM, user, 0.7, operation="Anthropic calibration writer",

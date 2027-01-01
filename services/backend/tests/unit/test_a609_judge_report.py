@@ -53,6 +53,7 @@ class Records:
                     "passed": good,
                     "created_at": BEFORE,
                     "document": {
+                        **({"writing": {"first_set_version": 2}} if family == "google" else {}),
                         "writer": {"provider": "writer", "model": f"writer-for-{family}-2"},
                         "items": [
                             {"item_id": "one", "split": "tuning"},
@@ -63,6 +64,7 @@ class Records:
                         "judge": {"provider": family, "model": f"exact-{family}-3"},
                         "agreement_required": 0.95,
                         "match_threshold": 0.8,
+                        **({"labels_differ_from_design": 1} if good else {}),
                         "points": {
                             POINT["id"]: {
                                 "agree": int(good),
@@ -76,7 +78,7 @@ class Records:
             )
         if "judge_labels" in sql:
             assert args[0] == "workspace"
-            assert args[3:] == (2, ["one", "two"], BEFORE)
+            assert args[3:] == (2 if args[2] == "google" else 1, 2, ["one", "two"], BEFORE, args[2] != "google")
             return SimpleNamespace(
                 fetchall=lambda: [{"labeller_name": "SME Reviewer", "labelled_at": BEFORE}]
             )
@@ -222,6 +224,8 @@ def test_report_documents_the_scoring_judge_and_both_exams(build_report, derived
         == "Version 2 · writer writer · writer-for-google-2 · 2 write-ups (1 tuning, 1 exam)"
     )
     assert rows["Decide · Gemini SME labels"] == "SME Reviewer · 2026-12-30 12:00:00 UTC"
+    assert rows["Decide · Gemini design comparison"] == "1 labels differ from the design; the SME's label is used"
+    assert "Decide · Claude design comparison" not in rows
     assert rows["Decide · Gemini exam"].startswith("Passed")
     assert "95% SME agreement" in rows["Decide · Gemini exam"]
     assert rows[f"Decide · Gemini agreement · {POINT['id']}"] == "1 of 1 (100%) · Passed"

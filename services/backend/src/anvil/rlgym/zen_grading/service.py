@@ -1772,9 +1772,7 @@ def calibrated_version(c, ws, project, step_name, points, *, both_required=False
         have = {p["id"]: p["text"] for p in version["document"].get("points", [])}
         if any(have.get(k) != text for k, text in wanted.items()):
             continue
-        if not both_required and c.execute(
-            "SELECT 1 FROM catalog.judge_approvals WHERE judge_version_id=%s", (version["id"],)
-        ).fetchone():
+        if not both_required and cal.active_approval(c, ws, version["id"]):
             return version
         state = cal.calibration_state(c, ws, version)
         if both_required:

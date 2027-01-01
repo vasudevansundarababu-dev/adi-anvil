@@ -179,6 +179,7 @@ def _judge_plan(c, ws, project, mapping, agent_family, configured=MOCK_JUDGES):
     steps = {row["step"]: row for row in mapping if row["evaluator_id"] == grading.JUDGE}
     if not steps:
         return {"used": False, "note": "The eval set maps no step to the LLM judge."}
+    from anvil.rlgym.judge import calibration
     from anvil.rlgym.judge.families import choose_judge
 
     family, configured = choose_judge(agent_family, configured)
@@ -193,6 +194,9 @@ def _judge_plan(c, ws, project, mapping, agent_family, configured=MOCK_JUDGES):
                 (ws, project, step, item["judge_version_id"], item["judge_sha256"]),
             ).fetchone()
             require(row, "HASH_MISMATCH", f"The pinned judge for step {step} was not found.")
+            state = calibration.calibration_state(c, ws, row)
+            require(all(result["passed"] for result in state.values()),
+                    "CONFLICT", f"The judge points for step {step} need calibration.")
             versions[step] = {"id": str(row["id"]), "version": row["version"],
                               "sha256": row["sha256"], "judgment": True}
             continue
@@ -202,7 +206,8 @@ def _judge_plan(c, ws, project, mapping, agent_family, configured=MOCK_JUDGES):
                WHERE v.workspace_id=%s AND v.project_id=%s AND v.step=%s ORDER BY v.version DESC LIMIT 1""",
             (ws, project, step),
         ).fetchone()
-        require(row, "CONFLICT", f"The judge for step {step} is not approved yet.")
+        require(row and calibration.active_approval(c, ws, row["id"]),
+                "CONFLICT", f"The judge for step {step} is not approved yet.")
         versions[step] = {"id": str(row["id"]), "version": row["version"], "sha256": row["sha256"]}
     return {
         "used": True,
