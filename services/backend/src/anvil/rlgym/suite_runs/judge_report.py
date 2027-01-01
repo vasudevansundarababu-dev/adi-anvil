@@ -90,16 +90,16 @@ def _activity(c, ws, run, step_rows, trace_entries, gradings, derived):
     return (len(decided), len(reviewers), len(unresolved)), judges, bool(deferred)
 
 
-def _labellers(c, ws, version, family, set_row, cutoff):
-    """Attribute the first labels and second opinions on the retained items, as of the exam or run."""
+def _labellers(c, ws, version, family, set_row, cutoff, *, include_cross_checks):
+    """Attribute SME labels on retained items, as of the exam or run."""
     labels = c.execute(
         """SELECT DISTINCT ON (b.kind,l.item_id) l.labeller_name,l.labelled_at
            FROM catalog.judge_labels l
            JOIN catalog.judge_batches b ON b.id=l.batch_id AND b.workspace_id=l.workspace_id
            JOIN catalog.judge_sets s ON s.id=b.set_id AND s.workspace_id=b.workspace_id
            WHERE l.workspace_id=%s AND s.judge_version_id=%s AND s.judge_family=%s AND s.set_version<=%s
-             AND l.item_id=ANY(%s) AND b.kind IN ('label','cross_check','spot_check')
-             AND l.read_at<=%s
+             AND l.item_id=ANY(%s) AND l.read_at<=%s
+             AND (b.kind IN ('label','spot_check') OR (%s AND b.kind='cross_check'))
            ORDER BY b.kind,l.item_id,l.labelled_at,l.labeller_id""",
         (
             ws,
@@ -108,6 +108,7 @@ def _labellers(c, ws, version, family, set_row, cutoff):
             set_row["set_version"],
             [item["item_id"] for item in set_row["document"]["items"]],
             cutoff,
+            include_cross_checks,
         ),
     ).fetchall()
     by_name = defaultdict(list)
@@ -146,6 +147,7 @@ def _family_rows(c, ws, version, family, approval, cutoff, *, library):
     items = row["document"]["items"]
     tuning = sum(item["split"] == "tuning" for item in items)
     exam = sum(item["split"] == "exam" for item in items)
+    receipt = row["receipt"]
     rows = [
         [
             f"{name} set",
@@ -154,12 +156,14 @@ def _family_rows(c, ws, version, family, approval, cutoff, *, library):
         ],
         [
             f"{name} SME labels",
-            _labellers(c, ws, version, family, row, row["created_at"] or cutoff),
+            _labellers(c, ws, version, family, row, row["created_at"] or cutoff,
+                       include_cross_checks=bool(receipt and "labels_differ_from_design" not in receipt)),
         ],
     ]
-    receipt = row["receipt"]
     if not receipt:
         return [*rows, [f"{name} calibration", "Exam result pending."]]
+    if (differ := receipt.get("labels_differ_from_design")):
+        rows.append([f"{name} design comparison", f"{differ} labels differ from the design; the SME's label is used"])
     rows.append(
         [
             f"{name} exam",

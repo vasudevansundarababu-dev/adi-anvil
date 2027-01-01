@@ -409,32 +409,34 @@ def judge_view(ctx, version_id):
             sets_out[family] = None
             can_approve = False
             continue
-        truth, revisions = cal.label_snapshot(ctx.c, ctx.ws, s["set"])
+        truth, revisions, differ = cal.label_snapshot(ctx.c, ctx.ws, s["set"])
         pin = (approval["receipt"].get(family) or {}) if approval else {}
         current = s["calibration"]
         can_approve &= bool(s["passed"] and current["receipt"].get("label_revisions") == revisions)
         doc = s["set"]["document"]
         set_ids = cal.set_ids(ctx.c, ctx.ws, s["set"])
-        if approval:
-            if "label_revisions" in pin:
-                labels_changed |= pin["label_revisions"] != revisions
-            labels_changed |= bool(ctx.c.execute(
-                """SELECT 1 FROM catalog.judge_labels l JOIN catalog.judge_batches b ON b.id=l.batch_id
-                   WHERE l.workspace_id=%s AND b.set_id = ANY(%s) AND l.revision>1
-                     AND l.labelled_at>%s LIMIT 1""",
-                (ctx.ws, set_ids, approval["created_at"]),
-            ).fetchone())
         batches = ctx.c.execute(
             """SELECT id, kind, state, attempts, last_error, delivery, created_at, jsonb_array_length(request->'items') AS items
                FROM catalog.judge_batches WHERE workspace_id=%s AND set_id = ANY(%s) ORDER BY created_at""",
             (ctx.ws, set_ids),
         ).fetchall()
+        if approval:
+            if "label_revisions" in pin:
+                # Existing approvals can contain second-opinion pins. The historical receipt stays intact.
+                cross_checks = {str(batch["id"]) for batch in batches if batch["kind"] == "cross_check"}
+                labels_changed |= [r for r in pin["label_revisions"] if r["batch_id"] not in cross_checks] != revisions
+            labels_changed |= bool(ctx.c.execute(
+                """SELECT 1 FROM catalog.judge_labels l JOIN catalog.judge_batches b ON b.id=l.batch_id
+                   WHERE l.workspace_id=%s AND b.set_id = ANY(%s) AND l.revision>1
+                     AND b.kind<>'cross_check' AND l.labelled_at>%s LIMIT 1""",
+                (ctx.ws, set_ids, approval["created_at"]),
+            ).fetchone())
         sets_out[family] = {
             "id": str(s["set"]["id"]), "version": s["set"]["set_version"], "writer": doc["writer"],
             "items": len(doc["items"]), "labelled": sum(1 for t in truth.values() if t is not None),
             "tuning": sum(1 for i in doc["items"] if i["split"] == "tuning"),
             "exam": sum(1 for i in doc["items"] if i["split"] == "exam"),
-            "differ": sum(truth[item_id] is None for item_id in cal.cross_check_disagreements(ctx.c, ctx.ws, s["set"])),
+            "differ": differ,
             "batches": batches,
         }
     status, gap = status_of(ctx.c, ctx.ws, v)

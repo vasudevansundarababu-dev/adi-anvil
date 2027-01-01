@@ -137,9 +137,6 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
         {() => {
           const d = data!;
           const bothPassed = FAMILIES.every((f) => d.calibrations[f]?.passed);
-          const crossCheckRefusals = new Set(FAMILIES.flatMap((f) => d.sets[f]?.batches ?? [])
-            .filter((b) => b.kind === 'cross_check' && b.state === 'refused')
-            .map((b) => b.last_error).filter(Boolean));
           return (
             <>
               <div className="row">
@@ -150,9 +147,6 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
               </div>
               <small>{d.project_name} · step {d.document.step} · judge version <Hash value={d.sha256} /></small>
               {d.labels_changed_after_approval && <p role="status">Labels changed after approval; calibrate again.</p>}
-              {crossCheckRefusals.size > 0 && <div role="status">
-                {[...crossCheckRefusals].map((reason) => <p key={reason}>Second opinion refused. {reason}</p>)}
-              </div>}
               <Tabs items={tabs} current={tab} />
               {tab === 'card' && (
                 <>
@@ -185,14 +179,14 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
               {tab === 'set' && (
                 <div className="table-wrap">
                   <table>
-                    <thead><tr><th>For</th><th>Set</th><th>Written by</th><th>Narratives</th><th>Labelled</th><th>Split</th><th>Second opinions waiting</th><th>Sent to the SME app</th></tr></thead>
+                    <thead><tr><th>For</th><th>Set</th><th>Written by</th><th>Narratives</th><th>Labelled</th><th>Split</th><th>Design comparison</th><th>SME app batches</th></tr></thead>
                     <tbody>
                       {FAMILIES.map((f) => {
                         const s = d.sets[f];
                         return s ? (
                           <tr key={f}>
                             <td>{NAME[f]}</td><td>v{s.version}</td><td>{s.writer.model}</td><td>{s.items}</td><td>{s.labelled} of {s.items}</td>
-                            <td>{s.tuning} tuning, {s.exam} exam</td><td>{s.differ ? `${s.differ}: the label differs from the design; a second author on the project decides` : 'None'}</td>
+                            <td>{s.tuning} tuning, {s.exam} exam</td><td>{s.differ ? `${s.differ} labels differ from the design; the SME's label is used` : 'None'}</td>
                             <td>{s.batches.map((b) => (
                               <div key={b.id}><Badge state={b.state === 'delivered' ? 'ready' : b.state === 'refused' ? 'blocked' : 'queued'} label={b.state} /> {b.kind.replace('_', ' ')} · {b.items}{b.delivery?.assigned_to && ` · ${b.delivery.assigned_to}`}{b.kind !== 'cross_check' && b.last_error && ` · ${b.last_error}`} · {when(b.created_at)}</div>
                             ))}

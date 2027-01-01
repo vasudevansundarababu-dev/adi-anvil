@@ -1,4 +1,4 @@
-"""M4 on a scratch database: Make ready makes the sets, the push to Authoring, labels read back, second opinions,
+"""M4 on a scratch database: Make ready makes the sets, the push to Authoring, labels read back,
 calibration with the 95% gate, approval by the RL Admin, saved verdicts, re-scoring and the 20% spot-check.
 
 The test creates its own database on the scratch server named by M4_GYM_SCRATCH_ADMIN_URL (a throwaway Postgres on
@@ -69,15 +69,16 @@ JUDGES = {ANTHROPIC: {"provider": "mock", "model": "mock-judge-anthropic-1", "ro
           GOOGLE: {"provider": "mock", "model": "mock-judge-google-1", "route": "mock"}}
 ADMIN = Actor(str(uuid4()), "person", "Fixture RL Admin", "admin")
 ENGINEER = Actor(str(uuid4()), "person", "Fixture RL Engineer", "rl_engineer")
-AUTHOR, SECOND = {"id": "sme-author", "name": "Fixture Author SME"}, {"id": "sme-second", "name": "Fixture Second SME"}
+AUTHOR = {"id": "sme-author", "name": "Fixture Author SME"}
 
 
 class FakeAuthoring:
     """Authoring's two calibration routes, as an in-process transport. Labels follow the designed label, except the
     items listed in `differ`, where the first SME disagrees on p1."""
 
-    def __init__(self, designed, differ=()):
-        self.designed, self.differ, self.batches, self.headers = designed, set(differ), {}, []
+    def __init__(self, designed, differ_set, differ):
+        self.designed, self.differ, self.differ_set = designed, set(differ), str(differ_set)
+        self.batches, self.headers = {}, []
 
     def __call__(self, request):
         self.headers.append(dict(request.headers))
@@ -88,20 +89,19 @@ class FakeAuthoring:
             assert request.headers["x-adi-content-sha256"] == jcs_sha256(body)
             assert request.headers["idempotency-key"] == body["batch_id"]
             self.batches[body["batch_id"]] = body
-            who = SECOND if body["kind"] == "cross_check" else AUTHOR
-            assert who["id"] not in body["exclude_labellers"]
-            return httpx.Response(201, json={"batch_id": body["batch_id"], "assigned_to": who["name"]})
+            assert body["kind"] != "cross_check"
+            assert AUTHOR["id"] not in body["exclude_labellers"]
+            return httpx.Response(201, json={"batch_id": body["batch_id"], "assigned_to": AUTHOR["name"]})
         batch = self.batches.get(request.url.path.split("/")[-2])
         if batch is None:
             return httpx.Response(200, json={"labels": []})
-        who = SECOND if batch["kind"] == "cross_check" else AUTHOR
         rows = []
         for item in batch["items"]:
             labels = dict(self.designed.get(item["item_id"]) or {p["id"]: True for p in batch["points"]})
-            if item["item_id"] in self.differ and batch["kind"] == "label":
+            if item["item_id"] in self.differ and batch["set"]["id"] == self.differ_set and batch["kind"] == "label":
                 labels["p1"] = not labels["p1"]
             rows.append({"item_id": item["item_id"], "narrative_sha256": item["narrative_sha256"], "labels": labels,
-                         "labeller": who, "via": "screen", "labelled_at": "2026-12-14T10:00:00Z"})
+                         "labeller": AUTHOR, "via": "screen", "labelled_at": "2026-12-14T10:00:00Z"})
         return httpx.Response(200, json={"labels": rows})
 
 
@@ -208,7 +208,7 @@ def deliver_and_read(project, fake):
     transport = httpx.MockTransport(fake)
     os.environ.update(RLGYM_FORGE_URL="http://127.0.0.1:19142", RLGYM_AUTHORING_ANVIL_KEY="c4-anvil-export-" + "a" * 64)
     link.tick(transport)
-    link.tick(transport)  # second opinions go out on the next tick, and their labels come back on the one after
+    link.tick(transport)
     link.tick(transport)
 
 
@@ -229,22 +229,20 @@ def test_req_m4_make_ready_through_calibration_and_approval(project):
     assert make_ready(project)["judge_version_id"] == item["judge_version_id"]
 
     designed = {i["item_id"]: i["designed"] for f in set_rows.values() for i in f["document"]["items"]}
-    differ = [i["item_id"] for i in set_rows[ANTHROPIC]["document"]["items"][:2]]
-    fake = FakeAuthoring(designed, differ)
+    differ = [i["item_id"] for i in set_rows[ANTHROPIC]["document"]["items"] if i["split"] == "tuning"][:2]
+    assert differ
+    fake = FakeAuthoring(designed, set_rows[ANTHROPIC]["id"], differ)
     deliver_and_read(project, fake)
     assert fake.headers[0]["authorization"] == "Bearer c4-anvil-export-" + "a" * 64
     kinds = [b["kind"] for b in fake.batches.values()]
-    assert kinds.count("label") == 2
-    second_opinions = [b for b in fake.batches.values() if b["kind"] == "cross_check"]
-    assert len(second_opinions) == 4  # two narratives in each judge's set
-    assert {b["items"][0]["item_id"] for b in second_opinions} == set(differ)
-    for second in (b for b in fake.batches.values() if b["kind"] == "cross_check"):
-        assert len(second["items"]) == 1 and second["exclude_labellers"] == ["sme-author"]
+    assert kinds == ["label", "label"]
 
     with system_scope(project["ws"]) as c:
         truth = cal.truths(c, project["ws"], set_rows[ANTHROPIC])
         assert all(v is not None for v in truth.values())
-        assert truth[differ[0]] == designed[differ[0]]  # designed and second author outvote the first label
+        assert truth[differ[0]] == {**designed[differ[0]], "p1": not designed[differ[0]]["p1"]}
+        assert c.execute("SELECT count(*) AS n FROM catalog.judge_batches WHERE workspace_id=%s AND kind='cross_check'",
+                         (project["ws"],)).fetchone()["n"] == 0
         ctx = Ctx(c, {"id": project["ws"]}, ADMIN)
         with pytest.raises(GymError, match="Not yet"):
             cal.approve(ctx, version["id"])
@@ -252,6 +250,7 @@ def test_req_m4_make_ready_through_calibration_and_approval(project):
             cal.calibrate(c, project["ws"], version, ANTHROPIC, MockJudge(GOOGLE), "Fixture RL Admin")
         ok_a = cal.calibrate(c, project["ws"], version, ANTHROPIC, MockJudge(ANTHROPIC), "Fixture RL Admin")
         assert ok_a["passed"], ok_a["receipt"]
+        assert ok_a["receipt"]["labels_differ_from_design"] == len(differ)
         assert all(r["rate"] >= 0.95 for r in ok_a["receipt"]["points"].values())
         assert ok_a["receipt"]["set"]["exam_items"] == sum(
             1 for i in set_rows[ANTHROPIC]["document"]["items"] if i["split"] == "exam")
@@ -269,6 +268,7 @@ def test_req_m4_make_ready_through_calibration_and_approval(project):
             cal.approve(Ctx(c, {"id": project["ws"]}, ENGINEER), version["id"])
         approved = cal.approve(ctx, version["id"])
         assert approved["actor_name"] == "Fixture RL Admin"
+        assert approved["receipt"][ANTHROPIC]["label_revisions"] == ok_a["receipt"]["label_revisions"]
         assert c.execute("SELECT count(*) n FROM admin.audit_events WHERE action='judge.approve'").fetchone()["n"] == 1
     assert make_ready(project)["status"] == "Ready"
 
