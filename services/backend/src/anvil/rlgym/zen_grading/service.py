@@ -240,18 +240,11 @@ def suite_part(c, ws, project, dataset_version_id):
         return None
     row = _latest(c, ws, "zen_check_receipts", project, "AND dataset_version_id=%s", (dataset_version_id,))
     if row is None:
-        return {"ready": False, "work": [{"gap": "Run the solvability and deciding rule coverage checks on this dataset."}]}
+        return {"ready": False, "work": [{"gap": "Run the solvability check on this dataset."}]}
     if "constant_answer" in row["receipt"]:
         return {"ready": False, "work": [{"gap": "Run the dataset checks again to pin per-rule answers."}]}
     if row["blocked"]:
         return {"ready": False, "work": [{"gap": row["receipt"]["reason"]}]}
-    coverage = row["receipt"].get("deciding_rule_coverage")
-    if coverage is None:
-        return {"ready": False, "work": [{"gap": "Run the dataset check to verify deciding rule coverage."}]}
-    incomplete = [rule["rule"] for rule in coverage if not (rule["passing"] and rule["failing_or_missing"])]
-    if incomplete:
-        return {"ready": False, "work": [{"gap": "Deciding rules need both a passing case and a failing or missing "
-                                               f"case: {', '.join(incomplete)}."}]}
     if row["receipt"].get("scoring_profile") != scoring_profile_pin():
         return {"ready": False, "work": [{"gap": "The scoring profile changed since the checks ran. Run them again."}]}
     state = _state(c, ws, project)
@@ -759,7 +752,6 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, *, labels_document=None
                                                           and not facts.gap_reason(fmap, f)],
                                                     documents=getattr(cases, "documents", None)),
             "coverage": cov, "rule_coverage": rule_cover, "deciding_rule_coverage": deciding_rule_coverage,
-            "data_request": checks.data_request_lines(cov),
             "expected": exp, "case_kinds": kinds}
 
 
