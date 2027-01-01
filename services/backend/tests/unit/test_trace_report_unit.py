@@ -48,6 +48,12 @@ def base_view():
         },
         "order": [*report.SECTIONS, *report.TABS],
         "setup": {"id": "setup", "title": "Setup", "rows": [["Project", "p"]]},
+        "judge_calibration": {
+            "id": "judge_calibration",
+            "title": "Judge calibration",
+            "line": "No judge was used because the evaluation did not map any part to a judge.",
+            "rows": [],
+        },
         "soundness": {
             "id": "soundness",
             "title": "Proof the benchmark is sound",

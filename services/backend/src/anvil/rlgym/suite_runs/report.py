@@ -1,8 +1,8 @@
 """The run report (RUBRIC-AND-SCORING-DEFINITION.md section 11, REQ-I01 to I08), built only from step results.
 
-Order: the setup; proof the benchmark is sound; key findings; headline figures; then six tabs (Outcome, Process,
-Skills, Efficiency, Failures and evidence, Enterprise scorecard), each one line, then a chart, then its table. The
-screen and the PDF draw this same view in this same order.
+Order: setup, judge calibration, proof the benchmark is sound, key findings and headline figures. Then six tabs
+(Outcome, Process, Skills, Efficiency, Failures and evidence, Enterprise scorecard), each with a line, chart and table.
+The screen and the PDF draw this same view in this same order.
 """
 
 from collections import defaultdict
@@ -13,11 +13,11 @@ from anvil.rlgym.common import require
 from anvil.rlgym.judge.readiness import rule_refs
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suite_runs import findings as key_findings
-from anvil.rlgym.suite_runs import profile, safety, service
+from anvil.rlgym.suite_runs import judge_report, profile, safety, service
 from anvil.rlgym.suite_runs.grading import CRITICAL
 from anvil.rlgym.suite_runs.mock_agent import ERROR_CAUSES
 
-SECTIONS = ("setup", "soundness", "findings", "headline")
+SECTIONS = ("setup", "judge_calibration", "soundness", "findings", "headline")
 TABS = ("outcome", "process", "skills", "efficiency", "failures", "scorecard")
 TAB_TITLES = {
     "outcome": "Outcome",
@@ -95,19 +95,6 @@ def _efficiency(gradings):
     return {
         key: mean(key) for key in ("tool_calls", "time_ms", "cost_usd", "tokens_in", "tokens_out")
     }
-
-
-def _judge_line(judge):
-    if not judge.get("used"):
-        if "library_versions" in judge:
-            return "Judged parts await SME calibration of both judges."
-        return "Not used: the eval set maps no step to the LLM judge."
-    label = {"anthropic": "Claude", "google": "Gemini"}
-    j = judge["judge"]
-    return (
-        f"{label.get(judge['judge_family'], judge['judge_family'])} judge ({j['provider']}, {j['model']}) scored "
-        f"this {judge['agent_family']} run under the family rule"
-    )
 
 
 def _proof(c, ws, pins):
@@ -219,7 +206,6 @@ def build(c, ws, run_id):
                 f"{scoring['id']} v{scoring['version']}: finishing is {scoring['finishing'].lower()}",
             ],
             ["Model", _model_line(run["agent"])],
-            ["Judge", _judge_line(run["judge"])],
             ["Trust & Safety", _safety_setup(pins.get("trust_and_safety"))],
             ["Attempts", str(run["attempts"])],
             ["Started by", run["started_by_name"]],
@@ -360,7 +346,9 @@ def build(c, ws, run_id):
     # Step 7: the trace grader's per-step results; the view is unchanged without them.
     from anvil.rlgym.results import trace_report
 
-    return trace_report.extend(view, trace_report.load(c, ws, gradings))
+    traces = trace_report.load(c, ws, gradings)
+    view["judge_calibration"] = judge_report.build(c, ws, run, scoring, gradings, rows, traces)
+    return trace_report.extend(view, traces)
 
 
 def _outcome(counted):

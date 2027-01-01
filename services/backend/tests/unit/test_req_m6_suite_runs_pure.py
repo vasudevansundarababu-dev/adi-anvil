@@ -80,7 +80,7 @@ def test_req_m6_error_causes_split_counted_from_left_out():
 
 
 def test_req_m6_report_order_is_fixed_and_pdf_follows_it():
-    assert report.SECTIONS == ("setup", "soundness", "findings", "headline")
+    assert report.SECTIONS == ("setup", "judge_calibration", "soundness", "findings", "headline")
     assert report.TABS == ("outcome", "process", "skills", "efficiency", "failures", "scorecard")
     view = {
         "order": [*report.SECTIONS, *report.TABS],
@@ -89,6 +89,7 @@ def test_req_m6_report_order_is_fixed_and_pdf_follows_it():
     }
     assert pdf.headings(view) == [
         "Setup",
+        "Judge_Calibration",
         "Soundness",
         "Findings",
         "Headline",
