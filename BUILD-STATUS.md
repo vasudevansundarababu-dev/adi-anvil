@@ -9,7 +9,9 @@ the steps. "step"/"for" found in "args" (where the schema does not declare them)
 beside "tool", a step number is read as its name, and each repair is kept in the transcript
 (`call_repairs`). A refused call now says why (schema fields, scope), and a call that counts
 for no step gets a notice. Nothing new is refused and action records are unchanged, so
-scoring is unchanged. Fixture-only tests; unit + contract: same 10 known failures as base.
+scoring is unchanged. The live loop's protocol line and format nudges show "step" beside
+"tool" for V4 suite runs only; V1-V3 runs keep their line. Fixture-only tests; unit +
+contract: same 10 known failures as base.
 
 ## Final SME calibration labels · A-612
 

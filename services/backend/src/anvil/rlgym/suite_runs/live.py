@@ -479,6 +479,9 @@ class _Attribution:
     does not declare them) has them moved out before the call, and a step given as its listed number is read as that
     step's name; each such repair is recorded in `repairs` (with the turn it came from), never hidden."""
 
+    # Shown in the live loop's protocol line and format nudges: calls carry these beside "tool".
+    call_fields = ATTRIBUTION_KEYS
+
     def __init__(self, steps=(), schemas=None, log=None):
         self.steps = list(steps)
         self.schemas = dict(schemas or {})
