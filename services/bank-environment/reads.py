@@ -911,7 +911,13 @@ class BankReads:
             rows = [{f"public.{source}": row} for row in self.data_table(source, client["id"])
                     if row.get("source") == "business bureau"]
         except HTTPError as error:
-            raise BusinessCheckRetry(429 if error.code == 429 else 503) from None
+            # Only a throttled or unavailable bank is worth a retry. A request the bank refuses (400, 403, 404)
+            # would be refused again, so it is a refusal, never "retry later".
+            if error.code == 429:
+                raise BusinessCheckRetry(429) from None
+            if error.code >= 500:
+                raise BusinessCheckRetry(503) from None
+            raise Refused("business_check_refused") from None
         except (URLError, TimeoutError):
             raise BusinessCheckRetry(503) from None
         operation_id = uuid4().hex
