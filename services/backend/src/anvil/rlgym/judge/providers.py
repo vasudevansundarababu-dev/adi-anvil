@@ -10,11 +10,15 @@ judge's set uses the in-app Vertex AI route (the owner's Google project and exis
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
 import stat
 from pathlib import Path
+from urllib.parse import quote, quote_plus
+
+import httpx
 
 from anvil.rlgym.common import GymError
 from anvil.rlgym.judge.families import ANTHROPIC, GOOGLE
@@ -26,6 +30,74 @@ SETTINGS_FILE = Path.home() / ".local/share/adi-v3-build-c4/judge.settings"
 KEY_NAMES = {ANTHROPIC: "RLGYM_JUDGE_ANTHROPIC_KEY", GOOGLE: "RLGYM_JUDGE_GOOGLE_KEY"}
 MODEL_NAMES = {ANTHROPIC: "RLGYM_JUDGE_ANTHROPIC_MODEL", GOOGLE: "RLGYM_JUDGE_GOOGLE_MODEL"}
 MAX_OUT = 2048
+log = logging.getLogger(__name__)
+
+_URL_AUTH = re.compile(r"(?i)(https?://)[^/\s<>\x22\x27@]+@")
+_URL_QUERY = re.compile(r"""(?i)(https?://[^\s<>"'?]*|/[\w./:@%-]+)\?[^\s<>"']*""")
+_CREDENTIAL = re.compile(
+    r"""(?i)\b(?:x[-_]?(?:goog[-_]?)?api[-_]?key|api[-_ ]?key|access[-_ ]?token|"""
+    r"""refresh[-_ ]?token|id[-_ ]?token|token|secret|password)\b["']?\s*[:=]\s*"""
+    r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}"'\]]+)"""
+)
+_GOOGLE_TOKEN = re.compile(r"\bya29\.[A-Za-z0-9_.-]+")
+
+
+def _error_object(body):
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        return body["error"]
+    return {}
+
+
+def _provider_failure(operation, status, code, message, *, credentials=(), prompt=()):
+    # Only use selected error fields. SDK exception strings can include entire response bodies or request URLs.
+    def clean(value, limit):
+        if not isinstance(value, str):
+            return ""
+        for part in sorted(prompt, key=len, reverse=True):
+            if len(part) >= 6:
+                value = value.replace(part, "[redacted]")
+        for credential in credentials:
+            if credential:
+                for form in {credential, quote(credential, safe=""), quote_plus(credential)}:
+                    value = value.replace(form, "[redacted]")
+        value = _URL_AUTH.sub(r"\1", value)
+        value = _URL_QUERY.sub(r"\1", value)
+        value = _CREDENTIAL.sub("[redacted]", value)
+        value = scrub(_GOOGLE_TOKEN.sub("[redacted]", value))
+        value = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", value)
+        return " ".join(value.split())[:limit].rstrip()
+
+    reason = " · ".join(filter(None, (
+        f"HTTP {status}" if isinstance(status, int) else None,
+        clean(code, 100),
+        clean(message, EXCERPT),
+    )))
+    line = f"{operation} failed: {reason or 'No provider error details were returned.'}"
+    log.warning("%s", line)
+    return GymError("CONTENT_BLOCKED", line)
+
+
+def _anthropic_complete(client, model, system, user, temperature, *, operation, credential, prompt=()):
+    import anthropic
+
+    secrets = {"credentials": (credential,), "prompt": (system, user, *prompt)}
+    try:
+        return client.messages.create(
+            model=model, max_tokens=MAX_OUT, system=system,
+            messages=[{"role": "user", "content": user}], **_claude_sampling(model, temperature),
+        )
+    except anthropic.APIStatusError as error:
+        detail = _error_object(error.body)
+        raise _provider_failure(
+            operation, error.status_code, detail.get("type") or detail.get("code"), detail.get("message"), **secrets,
+        ) from None
+    except anthropic.APIConnectionError as error:
+        raise _provider_failure(operation, None, type(error).__name__, error.message, **secrets) from None
+    except anthropic.APIError as error:
+        raise _provider_failure(
+            operation, getattr(error, "status_code", None), type(error).__name__,
+            "The provider did not return a valid response.", **secrets,
+        ) from None
 
 
 def settings_path():
@@ -165,9 +237,8 @@ class AnthropicJudge(JudgeClient):
         import anthropic
 
         client = anthropic.Anthropic(api_key=self._key, max_retries=0)
-        reply = client.messages.create(
-            model=self.model, max_tokens=MAX_OUT, system=system,
-            messages=[{"role": "user", "content": user}], **_claude_sampling(self.model, 0),
+        reply = _anthropic_complete(
+            client, self.model, system, user, 0, operation="Anthropic judge", credential=self._key,
         )
         usage = reply.usage
         cached = usage.cache_read_input_tokens or 0
@@ -189,11 +260,22 @@ class GeminiJudge(JudgeClient):
         from google import genai
 
         client = genai.Client(api_key=self._key)
-        reply = client.models.generate_content(
-            model=self.model, contents=user,
-            config={"system_instruction": system, "temperature": 0, "response_mime_type": "application/json",
-                    "max_output_tokens": MAX_OUT},
-        )
+        secrets = {"credentials": (self._key,), "prompt": (system, user)}
+        try:
+            reply = client.models.generate_content(
+                model=self.model, contents=user,
+                config={"system_instruction": system, "temperature": 0, "response_mime_type": "application/json",
+                        "max_output_tokens": MAX_OUT},
+            )
+        except genai.errors.APIError as error:
+            detail = _error_object(error.details)
+            raise _provider_failure(
+                "Google Gemini judge", error.code, detail.get("status"), detail.get("message"), **secrets,
+            ) from None
+        except httpx.RequestError as error:
+            raise _provider_failure(
+                "Google Gemini judge", None, type(error).__name__, str(error), **secrets,
+            ) from None
         usage = reply.usage_metadata
         if usage:
             outputs = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
@@ -261,8 +343,6 @@ class AuthoringGeminiWriter(MockWriter):
         self.export_sha256, self.workspace = export_sha256, workspace
 
     def write(self, case, cover, omit):
-        import httpx
-
         from anvil.rlgym import integrations
 
         body = {
@@ -274,18 +354,37 @@ class AuthoringGeminiWriter(MockWriter):
             "omit": [p["text"] for p in omit],
         }
         key = "m4-writer-" + hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+        headers = integrations._headers({"Idempotency-Key": key}, authoring=True)
+        credentials = (headers.get("Authorization", "").removeprefix("Bearer "),)
         try:
             with httpx.Client(timeout=90, trust_env=False) as client:
                 reply = client.post(
                     integrations.forge_url() + "/api/v1/integrations/rl-gym/calibration-narratives",
-                    headers=integrations._headers({"Idempotency-Key": key}, authoring=True),
+                    headers=headers,
                     json=json.loads(json.dumps(body, default=str)),
                 )
-            if not reply.is_success:
-                raise GymError("CONTENT_BLOCKED", f"Authoring refused the narrative request ({reply.status_code}).")
+        except httpx.RequestError as error:
+            raise _provider_failure(
+                "Authoring connection for the Google Gemini calibration writer",
+                None, type(error).__name__, str(error), credentials=credentials,
+            ) from None
+        try:
             data = reply.json()
-        except (httpx.HTTPError, ValueError) as error:
-            raise GymError("CONTENT_BLOCKED", "Authoring did not return a narrative.") from error
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        if not reply.is_success:
+            detail = data.get("details")
+            if data.get("error") == "CALIBRATION_VERTEX_FAILED" and isinstance(detail, dict):
+                raise _provider_failure(
+                    "Google Gemini calibration writer", detail.get("status"), detail.get("code"), detail.get("message"),
+                    credentials=credentials,
+                ) from None
+            raise _provider_failure(
+                "Authoring request for the Google Gemini calibration writer",
+                reply.status_code, data.get("error"), data.get("message"), credentials=credentials,
+            ) from None
         self.model = data.get("model") or self.model
         text = (data.get("text") or "").strip()
         if not text:
@@ -311,30 +410,16 @@ class AnthropicWriter(MockWriter):
 
         client = anthropic.Anthropic(api_key=self._key, max_retries=0)
         user = writer_message(case, cover, omit)
-        try:
-            reply = client.messages.create(
-                model=self.model, max_tokens=MAX_OUT, system=WRITER_SYSTEM,
-                messages=[{"role": "user", "content": user}], **_claude_sampling(self.model, 0.7),
-            )
-        except anthropic.APIStatusError as error:
-            # The SDK exception string can contain the whole response. Only use the provider's error message.
-            envelope = error.body.get("error") if isinstance(error.body, dict) else None
-            message = envelope.get("message") if isinstance(envelope, dict) else None
-            reason = f"HTTP {error.status_code}"
-            if isinstance(message, str) and message.strip():
-                lines = user.splitlines()
-                prompt_parts = [WRITER_SYSTEM, user, *(line.removeprefix("- ") for line in lines)]
-                # A rejection can also quote a string from the JSON facts or answer on its own.
-                _, facts, _, answer, *_ = lines
-                for value in re.findall(r'"(?:\\.|[^"\\])*"', f"{facts}\n{answer}"):
-                    prompt_parts.extend((value, json.loads(value)))
-                message = scrub(message.replace(self._key, "[redacted]"), prompt_parts)
-                reason = " ".join(message.split())[:EXCERPT]
-            raise GymError("CONTENT_BLOCKED", f"Claude calibration writer failed: {reason}") from None
-        except anthropic.APIConnectionError as error:
-            raise GymError("CONTENT_BLOCKED", f"Claude calibration writer failed: {error.message}") from None
-        except anthropic.APIError:
-            raise GymError("CONTENT_BLOCKED", "Claude calibration writer did not receive a valid response.") from None
+        lines = user.splitlines()
+        prompt_parts = [line.removeprefix("- ") for line in lines]
+        # A rejection can quote an individual string from the JSON facts or answer.
+        _, facts, _, answer, *_ = lines
+        for value in re.findall(r'"(?:\\.|[^"\\])*"', f"{facts}\n{answer}"):
+            prompt_parts.extend((value, json.loads(value)))
+        reply = _anthropic_complete(
+            client, self.model, WRITER_SYSTEM, user, 0.7, operation="Anthropic calibration writer",
+            credential=self._key, prompt=prompt_parts,
+        )
         return "".join(b.text for b in reply.content if getattr(b, "type", "") == "text").strip()
 
 

@@ -46,6 +46,7 @@ def test_authoring_readback_preserves_exact_point_ids(monkeypatch):
     assert link.read_labels(connection, "fixture-workspace", batch, transport) == 1
     saved = connection.execute.call_args.args[1]
     assert saved[5].obj == labels
+    assert saved[-1] == 1
     connection.reset_mock()
     row["labels"] = {id_.upper(): value for id_, value in labels.items()}
     with pytest.raises(GymError, match="mark every point"):

@@ -81,6 +81,8 @@ class FakeAuthoring:
 
     def __call__(self, request):
         self.headers.append(dict(request.headers))
+        if request.url.path.endswith("/approval"):
+            return httpx.Response(204)
         if request.method == "POST":
             body = json.loads(request.content)
             assert request.headers["x-adi-content-sha256"] == jcs_sha256(body)
@@ -232,9 +234,12 @@ def test_req_m4_make_ready_through_calibration_and_approval(project):
     deliver_and_read(project, fake)
     assert fake.headers[0]["authorization"] == "Bearer c4-anvil-export-" + "a" * 64
     kinds = [b["kind"] for b in fake.batches.values()]
-    assert kinds.count("label") == 2 and kinds.count("cross_check") == 2  # one second opinion per judge's set
+    assert kinds.count("label") == 2
+    second_opinions = [b for b in fake.batches.values() if b["kind"] == "cross_check"]
+    assert len(second_opinions) == 4  # two narratives in each judge's set
+    assert {b["items"][0]["item_id"] for b in second_opinions} == set(differ)
     for second in (b for b in fake.batches.values() if b["kind"] == "cross_check"):
-        assert [i["item_id"] for i in second["items"]] == differ and second["exclude_labellers"] == ["sme-author"]
+        assert len(second["items"]) == 1 and second["exclude_labellers"] == ["sme-author"]
 
     with system_scope(project["ws"]) as c:
         truth = cal.truths(c, project["ws"], set_rows[ANTHROPIC])
@@ -327,7 +332,7 @@ def test_req_m4_new_version_recalibrates_rescores_and_spot_checks(project):
         before = cal.calibration_state(c, project["ws"], v1)
         made = cal.fold_spot_checks(c, project["ws"], v1)
         assert sum(len([i for i in m["document"]["items"] if i["origin"] == "spot_check"]) for m in made) == 2
-        after = cal.calibration_state(c, project["ws"], v1)
+        after = cal.calibration_state(c, project["ws"], v1, pinned=False)
         changed = [m["judge_family"] for m in made]
         assert all(before[f]["passed"] and not after[f]["passed"] for f in changed)
 

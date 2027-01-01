@@ -273,5 +273,5 @@ def test_req_m4_gemini_writes_for_claude_through_authoring(monkeypatch):
                                "route": "authoring-vertex"}
     monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(
         lambda r: httpx.Response(503, json={})), **kw))
-    with pytest.raises(GymError, match="refused the narrative request"):
+    with pytest.raises(GymError, match="Authoring request for the Google Gemini calibration writer failed: HTTP 503"):
         writer.write({"case_id": "C1"}, [], [])

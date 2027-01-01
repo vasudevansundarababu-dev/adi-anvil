@@ -38,6 +38,7 @@ type SetInfo = {
 type Detail = {
   id: string; version: number; sha256: string; project_name: string; status: string; gap: string | null;
   approved_by: string | null; approved_at: string | null;
+  labels_changed_after_approval: boolean; can_approve: boolean;
   document: {
     name: string; step: string; points: { id: string; text: string }[]; rule_only?: boolean;
     prompt: { version: number; sha256: string; system: string };
@@ -136,6 +137,9 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
         {() => {
           const d = data!;
           const bothPassed = FAMILIES.every((f) => d.calibrations[f]?.passed);
+          const crossCheckRefusals = new Set(FAMILIES.flatMap((f) => d.sets[f]?.batches ?? [])
+            .filter((b) => b.kind === 'cross_check' && b.state === 'refused')
+            .map((b) => b.last_error).filter(Boolean));
           return (
             <>
               <div className="row">
@@ -145,6 +149,10 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
                     label={`v${d.version} ${bothPassed ? (d.document.rule_only ? 'calibrated' : 'calibrated, waiting for approval') : 'not calibrated'}`} />}
               </div>
               <small>{d.project_name} · step {d.document.step} · judge version <Hash value={d.sha256} /></small>
+              {d.labels_changed_after_approval && <p role="status">Labels changed after approval; calibrate again.</p>}
+              {crossCheckRefusals.size > 0 && <div role="status">
+                {[...crossCheckRefusals].map((reason) => <p key={reason}>Second opinion refused. {reason}</p>)}
+              </div>}
               <Tabs items={tabs} current={tab} />
               {tab === 'card' && (
                 <>
@@ -186,8 +194,9 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
                             <td>{NAME[f]}</td><td>v{s.version}</td><td>{s.writer.model}</td><td>{s.items}</td><td>{s.labelled} of {s.items}</td>
                             <td>{s.tuning} tuning, {s.exam} exam</td><td>{s.differ ? `${s.differ}: the label differs from the design; a second author on the project decides` : 'None'}</td>
                             <td>{s.batches.map((b) => (
-                              <div key={b.id}><Badge state={b.state === 'delivered' ? 'ready' : b.state === 'refused' ? 'blocked' : 'queued'} label={b.state} /> {b.kind.replace('_', ' ')} · {b.items} · {b.delivery?.assigned_to ?? b.last_error ?? 'waiting'} · {when(b.created_at)}</div>
-                            ))}</td>
+                              <div key={b.id}><Badge state={b.state === 'delivered' ? 'ready' : b.state === 'refused' ? 'blocked' : 'queued'} label={b.state} /> {b.kind.replace('_', ' ')} · {b.items}{b.delivery?.assigned_to && ` · ${b.delivery.assigned_to}`}{b.kind !== 'cross_check' && b.last_error && ` · ${b.last_error}`} · {when(b.created_at)}</div>
+                            ))}
+                            </td>
                           </tr>
                         ) : <tr key={f}><td>{NAME[f]}</td><td colSpan={7}>Not made yet.</td></tr>;
                       })}
@@ -250,14 +259,15 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
                         {FAMILIES.map((f) => (
                           <tr key={f}><td>{NAME[f]}: 95% on every point and planted faults caught</td><td>{d.calibrations[f]?.passed ? <Badge state="pass" label="Yes" /> : <Badge state="blocked" label="No" />}</td></tr>
                         ))}
-                        <tr><td>Approved by an RL Admin</td><td>{d.document.rule_only ? 'Approved in Rule Studio' :
-                          d.approved_by ? `${d.approved_by} · ${when(d.approved_at)}` : 'Waiting'}</td></tr>
+                        <tr><td>Calibration approved by an RL Admin</td><td>
+                          {d.approved_by ? `${d.approved_by} · ${when(d.approved_at)}` : 'Waiting'}</td></tr>
+                        {d.document.rule_only && <tr><td>Judged points</td><td>Approved in Rule Studio</td></tr>}
                       </tbody>
                     </table>
                   </div>
                   {d.gap ? <p>{d.gap}</p> : null}
-                  {admin && !d.approved_by && !d.document.rule_only && (
-                    <Button className="primary" disabled={busy || !bothPassed} onClick={() => void act(`${base}/approve`, {})}>Approve judge v{d.version}</Button>
+                  {admin && (!d.approved_by || d.labels_changed_after_approval) && (
+                    <Button className="primary" disabled={busy || !d.can_approve} onClick={() => void act(`${base}/approve`, {})}>Approve calibration for judge v{d.version}</Button>
                   )}
                   <small>First benchmark: the SME spot-checks {pct(d.document.settings.spot_check_share)} of verdicts at random. Disagreements join the set and the judge is calibrated again.</small>
                 </>
