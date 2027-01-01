@@ -266,7 +266,8 @@ class BankReads:
                     if "enum" not in definition or converted in definition["enum"]:
                         record[name] = converted
             if record:
-                event = max((self.bank.event_time(row) for key, row in sources.items()
+                # Fineract dates can arrive as [y, m, d]; read them as dates for ordering only.
+                event = max((self.bank.event_time(normalized(row)) for key, row in sources.items()
                              if key not in {"attachment", "projection"}), default=self.bank.clock)
                 result.append((event, record))
         result.sort(key=lambda item: item[0], reverse=True)
@@ -370,20 +371,24 @@ class BankReads:
         return {}
 
     def relationships(self, mapping, arguments):
-        party = self.party(arguments)
-        client = self.client(party)
-        if "to_party_id" in arguments and arguments["to_party_id"] not in self.parties():
+        parties = self.parties()
+        if "to_party_id" in arguments and arguments["to_party_id"] not in parties:
             raise Refused("outside_task_scope")
-        related = {self.client(ref)["id"]: ref for ref in self.parties()}
+        # A relationship row is kept on one party's client, either side of it. Without a from party,
+        # list the case's relationships from every case party, so none is missed for being stored on the other side.
+        owners = [self.party(arguments)] if any(key in arguments for key in PARTY_ARGS) else sorted(parties)
+        related = {self.client(ref)["id"]: ref for ref in parties}
         rows = []
-        for row in self.data_table("dt_relationship", client["id"]):
-            to = related.get(row.get("related_client_id"))
-            if to and arguments.get("to_party_id", to) == to:
-                # Fineract's Boolean Data Table columns may arrive as text.
-                status = row.get("custodian_is_parent_or_guardian")
-                if status in ("true", "false"):
-                    row["custodian_is_parent_or_guardian"] = status == "true"
-                rows.append({"public.dt_relationship": {**row, "client_id": party, "related_client_id": to}})
+        for party in owners:
+            client = self.client(party)
+            for row in self.data_table("dt_relationship", client["id"]):
+                to = related.get(row.get("related_client_id"))
+                if to and arguments.get("to_party_id", to) == to:
+                    # Fineract's Boolean Data Table columns may arrive as text.
+                    status = row.get("custodian_is_parent_or_guardian")
+                    if status in ("true", "false"):
+                        row["custodian_is_parent_or_guardian"] = status == "true"
+                    rows.append({"public.dt_relationship": {**row, "client_id": party, "related_client_id": to}})
         return rows
 
     def ownership(self, mapping, arguments):
