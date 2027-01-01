@@ -1,5 +1,14 @@
 # Build status
 
+## Calibration label revisions · A-611
+
+The calibration link reads the SME's label revisions until Authoring acknowledges
+the judge approval. The exam records the revisions it used and the approval pins
+that exam. The link withdraws unsent second opinions when the amended first label
+agrees with the designed label. Refused second opinions stay refused and their
+reason appears on the judge page. Existing run eligibility continues to use the
+same passing criteria.
+
 ## Run screen for every project · A-597
 
 The project Run tab starts runs on any saved suite. The RL Admin picks the

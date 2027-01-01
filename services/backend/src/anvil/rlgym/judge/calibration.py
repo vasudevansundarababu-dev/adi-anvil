@@ -35,28 +35,39 @@ def save_labels(c, workspace_id, batch, rows):
                 "VALIDATION_FAILED", "A label must mark every point met or not met")
         require(row.get("narrative_sha256") == items[row["item_id"]]["narrative_sha256"],
                 "HASH_MISMATCH", "A labelled narrative does not match the one sent")
+        revision = row.get("revision", 1)  # Authoring versions before label revisions only had revision 1.
+        require(type(revision) is int and 0 < revision < 2**31, "VALIDATION_FAILED", "Invalid label revision")
         saved += c.execute(
             """INSERT INTO catalog.judge_labels(workspace_id,batch_id,item_id,labeller_id,labeller_name,labels,via,
-               labelled_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+               labelled_at,revision) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
             (workspace_id, batch["id"], row["item_id"], row["labeller"]["id"], row["labeller"]["name"],
-             Jsonb(labels), row.get("via", "screen"), row["labelled_at"]),
+             Jsonb(labels), row.get("via", "screen"), row["labelled_at"], revision),
         ).rowcount
     return saved
 
 
-def _labels(c, workspace_id, set_ids, kind):
+def _labels(c, workspace_id, set_ids):
     rows = c.execute(
         """SELECT l.*, b.kind FROM catalog.judge_labels l JOIN catalog.judge_batches b ON b.id=l.batch_id
-           WHERE l.workspace_id=%s AND b.set_id = ANY(%s) AND b.kind=%s ORDER BY l.labelled_at""",
-        (workspace_id, list(set_ids), kind),
+           WHERE l.workspace_id=%s AND b.set_id = ANY(%s)
+           ORDER BY l.batch_id, l.item_id, l.labeller_id, l.revision DESC""",
+        (workspace_id, list(set_ids)),
     ).fetchall()
-    out = {}
+    latest = {}
+    first_seen = {}
     for row in rows:
-        out.setdefault(row["item_id"], row)
+        key = (row["batch_id"], row["item_id"], row["labeller_id"])
+        latest.setdefault(key, row)
+        first_seen[key] = row["labelled_at"]
+    out = {"label": {}, "cross_check": {}, "spot_check": {}}
+    for key in sorted(latest, key=first_seen.__getitem__):
+        row = latest[key]
+        # Keep the original first/second labeller if multiple batches have the same narrative.
+        out[row["kind"]].setdefault(row["item_id"], row)
     return out
 
 
-def _set_ids(c, workspace_id, set_row):
+def set_ids(c, workspace_id, set_row):
     """All versions of this set (labels on earlier versions still count for the same items)."""
     return [r["id"] for r in c.execute(
         """SELECT id FROM catalog.judge_sets WHERE workspace_id=%s AND judge_version_id=%s AND judge_family=%s""",
@@ -64,57 +75,82 @@ def _set_ids(c, workspace_id, set_row):
     ).fetchall()]
 
 
-def truths(c, workspace_id, set_row):
-    """Item -> {point: bool} or None while labelling or a second opinion is outstanding."""
-    ids = _set_ids(c, workspace_id, set_row)
-    first, second = _labels(c, workspace_id, ids, "label"), _labels(c, workspace_id, ids, "cross_check")
+def label_snapshot(c, workspace_id, set_row):
+    """Settled truths and the label revisions behind them, from the same read."""
+    ids = set_ids(c, workspace_id, set_row)
+    labels = _labels(c, workspace_id, ids)
+    first, second = labels["label"], labels["cross_check"]
     out = {}
+    revisions = []
+
+    def pin(row):
+        revisions.append({**{key: row[key] for key in ("item_id", "labeller_id", "revision")},
+                          "batch_id": str(row["batch_id"])})
+
     for item in set_row["document"]["items"]:
+        item_id = item["item_id"]
         if item["origin"] == "spot_check":
-            out[item["item_id"]] = item["designed"]  # already the SME's own label
+            row = labels["spot_check"].get(item_id)
+            if row:
+                pin(row)
+            out[item_id] = row["labels"] if row else item["designed"]
             continue
-        a = first.get(item["item_id"])
+        a = first.get(item_id)
         if not a:
-            out[item["item_id"]] = None
-        elif a["labels"] == item["designed"]:
-            out[item["item_id"]] = a["labels"]
-        elif item["item_id"] in second:
-            b = second[item["item_id"]]["labels"]
-            out[item["item_id"]] = {
+            out[item_id] = None
+            continue
+        pin(a)
+        if a["labels"] == item["designed"]:
+            out[item_id] = a["labels"]
+        elif item_id in second:
+            pin(second[item_id])
+            b = second[item_id]["labels"]
+            out[item_id] = {
                 p: [item["designed"][p], a["labels"][p], b[p]].count(True) >= 2 for p in item["designed"]
             }
         else:
-            out[item["item_id"]] = None
-    return out
+            out[item_id] = None
+    return out, revisions
+
+
+def truths(c, workspace_id, set_row):
+    """Item -> {point: bool} or None while labelling or a second opinion is outstanding."""
+    return label_snapshot(c, workspace_id, set_row)[0]
+
+
+def cross_check_disagreements(c, workspace_id, set_row):
+    first = _labels(c, workspace_id, set_ids(c, workspace_id, set_row))["label"]
+    return {item["item_id"]: (item, first[item["item_id"]]["labeller_id"])
+            for item in set_row["document"]["items"]
+            if item["item_id"] in first and first[item["item_id"]]["labels"] != item["designed"]}
 
 
 def cross_checks_needed(c, workspace_id, set_row):
     """Items whose first label differs from the designed label and that have no second-opinion batch yet."""
-    ids = _set_ids(c, workspace_id, set_row)
-    first = _labels(c, workspace_id, ids, "label")
+    ids = set_ids(c, workspace_id, set_row)
     asked = set()
     for row in c.execute(
-        "SELECT request FROM catalog.judge_batches WHERE workspace_id=%s AND set_id = ANY(%s) AND kind='cross_check'",
+        """SELECT request FROM catalog.judge_batches WHERE workspace_id=%s AND set_id = ANY(%s)
+           AND kind='cross_check' AND (state<>'withdrawn' OR attempts>0 OR jsonb_array_length(request->'items')=1)""",
         (workspace_id, ids),
     ).fetchall():
         asked |= {i["item_id"] for i in row["request"]["items"]}
-    items = {i["item_id"]: i for i in set_row["document"]["items"]}
-    differs = [
-        (items[k], row["labeller_id"]) for k, row in first.items()
-        if k in items and row["labels"] != items[k]["designed"] and k not in asked
-    ]
-    return differs
+    return [row for item_id, row in cross_check_disagreements(c, workspace_id, set_row).items() if item_id not in asked]
+
+
+def lock_version(c, version_id):
+    c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"calibration:{version_id}",))
 
 
 def queue_cross_check(c, workspace_id, version, set_row, authoring_project_id, task_ids):
-    differs = cross_checks_needed(c, workspace_id, set_row)
-    if not differs:
-        return None
-    request = sets.batch_request(
-        set_row, version, "cross_check", authoring_project_id, task_ids, [i for i, _ in differs],
-        exclude_labellers={who for _, who in differs},
-    )
-    return sets.queue_batch(c, workspace_id, set_row, request)
+    lock_version(c, version["id"])
+    queued = []
+    for item, who in cross_checks_needed(c, workspace_id, set_row):
+        request = sets.batch_request(
+            set_row, version, "cross_check", authoring_project_id, task_ids, [item], exclude_labellers={who},
+        )
+        queued.append(sets.queue_batch(c, workspace_id, set_row, request))
+    return queued
 
 
 # ---- Calibration ---------------------------------------------------------------------------------------------------
@@ -163,7 +199,7 @@ def calibrate(c, workspace_id, version, family, client, actor_name):
     set_row = sets.latest_set(c, workspace_id, version["id"], family)
     require(set_row, "CONFLICT", f"No calibration set has been made for the {LABEL[family]} judge")
     require(set_row["document"]["writer"]["family"] != family, "CONFLICT", "The set was written by the judge's family")
-    truth = truths(c, workspace_id, set_row)
+    truth, revisions = label_snapshot(c, workspace_id, set_row)
     exam = [i for i in set_row["document"]["items"] if i["split"] == "exam"]
     waiting = [i["item_id"] for i in exam if truth.get(i["item_id"]) is None]
     if waiting:
@@ -200,6 +236,7 @@ def calibrate(c, workspace_id, version, family, client, actor_name):
         "set": {"id": str(set_row["id"]), "version": set_row["set_version"], "sha256": set_row["sha256"],
                 "writer": set_row["document"]["writer"], "exam_items": len(exam)},
         "agreement_required": REQUIRED,
+        "label_revisions": revisions,
         "prompt_version": version["document"]["prompt"]["version"],
         "match_threshold": threshold,
         "points": per_point,
@@ -215,15 +252,25 @@ def calibrate(c, workspace_id, version, family, client, actor_name):
     ).fetchone()
 
 
-def calibration_state(c, workspace_id, version):
-    """Per judge family: the latest set and whether its latest calibration on that set version passed."""
+def latest_approval(c, version_id):
+    return c.execute(
+        "SELECT * FROM catalog.judge_approvals WHERE judge_version_id=%s ORDER BY revision DESC LIMIT 1",
+        (version_id,),
+    ).fetchone()
+
+
+def calibration_state(c, workspace_id, version, *, pinned=True):
+    """Per family, the approved receipt when pinned, otherwise the latest exam on the latest set."""
+    approval = latest_approval(c, version["id"]) if pinned else None
     out = {}
     for family in JUDGE_FAMILIES:
         set_row = sets.latest_set(c, workspace_id, version["id"], family)
+        pin = (approval["receipt"].get(family) or {}).get("calibration_id") if approval else None
         cal = c.execute(
             """SELECT * FROM catalog.judge_calibrations WHERE workspace_id=%s AND judge_version_id=%s AND judge_family=%s
-               AND set_id=%s ORDER BY created_at DESC LIMIT 1""",
-            (workspace_id, version["id"], family, set_row["id"] if set_row else None),
+               AND ((%s::uuid IS NOT NULL AND id=%s) OR (%s::uuid IS NULL AND set_id=%s))
+               ORDER BY created_at DESC, id DESC LIMIT 1""",
+            (workspace_id, version["id"], family, pin, pin, pin, set_row["id"] if set_row else None),
         ).fetchone()
         out[family] = {"set": set_row, "calibration": cal, "passed": bool(cal and cal["passed"])}
     return out
@@ -238,17 +285,26 @@ def approve(ctx, version_id):
     ).fetchone()
     require(version, "NOT_FOUND", "Judge version not found")
     pinned_threshold(version["document"])  # a version made under an earlier prompt is not approved for this one
-    state = calibration_state(ctx.c, ctx.ws, version)
+    lock_version(ctx.c, version["id"])
+    previous = latest_approval(ctx.c, version["id"])
+    state = calibration_state(ctx.c, ctx.ws, version, pinned=False)
     missing = [LABEL[f] for f, s in state.items() if not s["passed"]]
     require(not missing, "CONFLICT",
             "Not yet: calibration at 95% on every point and the planted faults must pass for the "
             + " and ".join(missing) + " judge.")
-    receipt = {f: {"calibration_id": str(s["calibration"]["id"]), "sha256": s["calibration"]["sha256"]}
-               for f, s in state.items()}
+    receipt = {}
+    for f, s in state.items():
+        _, current = label_snapshot(ctx.c, ctx.ws, s["set"])
+        result = s["calibration"]
+        require(result["receipt"].get("label_revisions") == current, "CONFLICT",
+                f"Labels changed since the {LABEL[f]} exam, or it has no label revision record. Run calibration again.")
+        receipt[f] = {"calibration_id": str(result["id"]), "sha256": result["sha256"],
+                      "set_version": s["set"]["set_version"], "label_revisions": current}
+    require(not previous or previous["receipt"] != receipt, "CONFLICT", "This calibration is already approved")
     row = ctx.c.execute(
-        """INSERT INTO catalog.judge_approvals(judge_version_id,workspace_id,actor_id,actor_name,receipt)
-           VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
-        (version["id"], ctx.ws, ctx.actor.id, ctx.actor.name, Jsonb(receipt)),
+        """INSERT INTO catalog.judge_approvals(judge_version_id,workspace_id,actor_id,actor_name,receipt,revision)
+           VALUES (%s,%s,%s,%s,%s,%s) RETURNING *""",
+        (version["id"], ctx.ws, ctx.actor.id, ctx.actor.name, Jsonb(receipt), (previous["revision"] if previous else 0) + 1),
     ).fetchone()
     require(row, "CONFLICT", "This judge version is already approved")
     audit(ctx.c, ctx.ws, ctx.actor, "judge.approve", version["project_id"], details={"judge_version_id": str(version["id"])})
@@ -336,10 +392,10 @@ def fold_spot_checks(c, workspace_id, version):
         added = []
         for batch in c.execute(
             """SELECT b.* FROM catalog.judge_batches b WHERE b.workspace_id=%s AND b.kind='spot_check' AND b.set_id = ANY(%s)""",
-            (workspace_id, _set_ids(c, workspace_id, set_row)),
+            (workspace_id, set_ids(c, workspace_id, set_row)),
         ).fetchall():
             labels = {r["item_id"]: r for r in c.execute(
-                "SELECT * FROM catalog.judge_labels WHERE batch_id=%s", (batch["id"],)).fetchall()}
+                "SELECT * FROM catalog.judge_labels WHERE batch_id=%s ORDER BY revision", (batch["id"],)).fetchall()}
             for item in batch["request"]["items"]:
                 if item["item_id"] in have or item["item_id"] not in labels:
                     continue
