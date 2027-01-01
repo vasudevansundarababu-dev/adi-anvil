@@ -45,7 +45,7 @@ def zen_runner(invoke=None, batch=400):
         return out
 
     run.image = manifest["image"]
-    run.expressions = expressions.zen_expressions(invoke)  # derived facts written as ZEN expressions (data)
+    run.expressions = expressions.zen_expressions(invoke, manifest=manifest)
     return run
 
 
@@ -96,7 +96,11 @@ def needed_facts(intake, plan, fmap=None):
     facts its definition reads, unless the project's fact map gives it a source of its own."""
 
     keys = set(plan_keys(plan)) if plan else None
+    fmap = value_rules.plan_map(intake, plan, fmap)
     needed = collections.defaultdict(list)
+    for key, producer in getattr(intake, "value_rules", {}).items():
+        if keys is not None and key in keys:
+            needed[producer.fact].append(key)
     for rule in intake.rules:
         if keys is None or rule.key in keys:
             for fact in rule.facts:
@@ -134,7 +138,8 @@ def _derived_deps(intake, fact, seen=None, mapped=frozenset()):
 
 
 def _unmapped(intake, plan, fmap):
-    return facts.unmapped(fmap or {"facts": {}}, sorted(needed_facts(intake, plan, fmap)), intake.derived)
+    fmap = value_rules.plan_map(intake, plan, fmap)
+    return facts.unmapped(fmap, sorted(needed_facts(intake, plan, fmap)), intake.derived)
 
 
 def known_gap_rules(intake, fmap):
@@ -174,7 +179,7 @@ def blockers(c, ws, project, with_judge=True, *, state=None, approving=False, br
     work += [{"name": "Sort", "status": "Blocked", "gap": gap} for gap in sort_check(state)["problems"]]
     intake = _intake(state["library"])
     plan = state["plan"]["plan"] if state["plan"] else None
-    fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
+    fmap = value_rules.plan_map(intake, plan, state["fact_map"]["fact_map"] if state["fact_map"] else None)
     if plan:
         if with_judge:
             names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
@@ -720,6 +725,7 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
 
 def evaluate_dataset(intake, plan, fmap, cases, run_zen, *, labels_document=None):
     """Solvability and deciding rule coverage for a list of cases (pure but for ZEN)."""
+    fmap = value_rules.plan_map(intake, plan, fmap)
     rules = {r.key: r for r in intake.rules}
     unmapped = _unmapped(intake, plan, fmap)
     excluded = known_gap_rules(intake, fmap)
@@ -766,7 +772,7 @@ def _run_checks(ctx, project, body, run_zen, load_cases):
         state = _state(ctx.c, ctx.ws, project)
         if state and state["plan"] and state["fact_map"]:
             intake = _intake(state["library"])
-            fmap = state["fact_map"]["fact_map"]
+            fmap = value_rules.plan_map(intake, state["plan"]["plan"], state["fact_map"]["fact_map"])
             problems = value_rules.configuration(intake, fmap, needed_facts(intake, state["plan"]["plan"], fmap))
             if problems:
                 answers.refuse_value_configuration(load_cases(ctx, project, dataset), problems)

@@ -12,8 +12,7 @@ project's fact map, not code. The expression sees:
   calendar  the project's business-day calendar from Setup: time_zone, holidays, business_days (dates as epoch
             seconds, so `len(filter(calendar.business_days, # > date(a) and # <= date(b)))` counts business days)
 
-Each expression is evaluated on its own: one that fails (a missing field, a division by zero) leaves its fact with no
-value, which the rules then treat as unknown. Nothing here is written for one use case.
+A successful null result leaves a fact unknown. A failed evaluation stops the check.
 """
 
 import json
@@ -30,9 +29,8 @@ import json
 import sys
 import zen
 
-jobs = json.load(sys.stdin)
-out = []
-for job in jobs:
+for line in sys.stdin.buffer:
+    job = json.loads(line)
     values = {}
     errors = {}
     for key, expression in job["expressions"].items():
@@ -40,10 +38,11 @@ for job in jobs:
             values[key] = zen.evaluate_expression(expression, job["context"])
         except Exception as error:
             errors[key] = str(error)[:300]
-    out.append({"values": values, "errors": errors})
-json.dump(out, sys.stdout)
+    print(json.dumps({"values": values, "errors": errors}, allow_nan=False))
 """
 DEFAULT_BUDGET_S, MAX_BUDGET_S = 600, 3600  # a checks run's overall time for expressions (fact map: expression_budget_s)
+MAX_BATCH_BYTES = 32 * 1024 * 1024
+CALL_TIMEOUT_S = 60
 FACT_REF = re.compile(r"""\bfacts(?:\.([A-Za-z_][A-Za-z0-9_]{0,63})\b|\[\s*["']([^"'\]]{1,64})["']\s*\])""")
 
 
@@ -52,69 +51,86 @@ def references(expression):
     return sorted({a or b for a, b in FACT_REF.findall(expression or "")})
 
 
-def zen_expressions(invoke=None, batch=200):
+def _batches(jobs, batch):
+    """Bound each payload and send one complete context per line."""
+    lines, size = [], 0
+    for job in jobs:
+        line = json.dumps(job, default=str, separators=(",", ":")).encode() + b"\n"
+        if lines and (len(lines) == batch or size + len(line) > MAX_BATCH_BYTES):
+            yield b"".join(lines), len(lines)
+            lines, size = [], 0
+        lines.append(line)
+        size += len(line)
+    if lines:
+        yield b"".join(lines), len(lines)
+
+
+def zen_expressions(invoke=None, batch=200, *, manifest=None):
     """evaluate(jobs) -> [{values, errors}] in the pinned ZEN image; jobs: [{expressions: {key: expr}, context}]."""
     from anvil.rlgym.catalog import rule_studio_zen
 
-    manifest = rule_studio_zen.engine()
-
+    manifest = manifest if manifest is not None else rule_studio_zen.engine()
     command = runner.docker_args({**manifest, "entrypoint": ["python", "-c", RUNNER]})
+    budget = remaining = None
 
-    def once(part, timeout):
+    def available(deadline):
+        if deadline is None:
+            return CALL_TIMEOUT_S
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise GymError("CONTENT_BLOCKED", f"ZEN exceeded the expression time budget ({budget} s).")
+        return min(left, CALL_TIMEOUT_S)
+
+    def run_batch(payload, count, deadline):
+        timeout = available(deadline)
         try:
-            code, stdout, _ = (invoke or runner._docker)(command, json.dumps(part, default=str).encode(), timeout)
-            reply = json.loads(stdout) if code == 0 else None
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            reply = None
-        return reply if isinstance(reply, list) and len(reply) == len(part) else None
-
-    clock = {"deadline": None, "budget": None}
-
-    def over():
-        return clock["deadline"] is not None and time.monotonic() > clock["deadline"]
-
-    def out_of_time(job):
-        why = f"Over the checks run's time budget for expressions ({clock['budget']} s); not worked out."
-        return {"values": {}, "errors": {key: why for key in job["expressions"]}}
-
-    def alone(job):
-        """A job the batch could not finish: each expression on its own, so only the failing fact is unknown."""
-        if over():
-            return out_of_time(job)
-        reply = once([job], 20)
-        if reply is not None:
-            return reply[0]
-        values, errors = {}, {}
-        for key, expression in job["expressions"].items():
-            if over():
-                errors[key] = f"Over the checks run's time budget for expressions ({clock['budget']} s); not worked out."
-                continue
-            got = once([{"expressions": {key: expression}, "context": job["context"]}], 20)
-            if got is None:
-                errors[key] = "The ZEN container did not finish this expression (timed out or failed)."
+            if invoke is None:
+                code, stdout, _ = runner._docker(command, payload, timeout, timeout_grace=0)
             else:
-                values.update(got[0]["values"])
-                errors.update(got[0]["errors"])
-        return {"values": values, "errors": errors}
+                code, stdout, _ = invoke(command, payload, timeout)
+        except subprocess.TimeoutExpired as error:
+            available(deadline)
+            raise GymError("CONTENT_BLOCKED", "The offline ZEN expression batch timed out.") from error
+        except OSError as error:
+            raise GymError("CONTENT_BLOCKED", "Could not start the offline ZEN expression evaluator.") from error
+        if code != 0:
+            raise GymError("CONTENT_BLOCKED", f"The offline ZEN expression evaluator exited with code {code}.")
+        try:
+            reply = [json.loads(line) for line in stdout.splitlines()]
+        except ValueError as error:
+            raise GymError("CONTENT_BLOCKED", "The offline ZEN expression evaluator returned invalid JSON.") from error
+        available(deadline)
+        if len(reply) != count:
+            raise GymError("CONTENT_BLOCKED", "The offline ZEN expression evaluator returned incomplete results.")
+        return reply
 
     def evaluate(jobs):
-        out = []
-        for start in range(0, len(jobs), batch):
-            part = jobs[start:start + batch]
-            if over():
-                out += [out_of_time(job) for job in part]
-                continue
-            reply = once(part, 60)
-            out += reply if reply is not None else [alone(job) for job in part]
-        if jobs and all(not r["values"] and r["errors"] and all("did not finish" in e for e in r["errors"].values())
-                        for r in out):
-            raise GymError("CONTENT_BLOCKED", "The offline ZEN container could not work out the derived facts.")
-        return out
+        nonlocal remaining
+        deadline = time.monotonic() + remaining if remaining is not None else None
+        results = []
+        try:
+            for payload, count in _batches(jobs, batch):
+                for reply in run_batch(payload, count, deadline):
+                    expected = jobs[len(results)]["expressions"].keys()
+                    if not isinstance(reply, dict) or not isinstance(reply.get("values"), dict) \
+                            or not isinstance(reply.get("errors"), dict):
+                        raise GymError("CONTENT_BLOCKED", "The offline ZEN expression evaluator returned an invalid result.")
+                    if reply["errors"]:
+                        key, reason = next(iter(reply["errors"].items()))
+                        raise GymError("CONTENT_BLOCKED", f"ZEN could not evaluate expression fact {key}: {reason}")
+                    if reply["values"].keys() != expected:
+                        raise GymError("CONTENT_BLOCKED", "The offline ZEN expression evaluator omitted expression facts.")
+                    results.append(reply)
+            available(deadline)
+            return results
+        finally:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
 
     def start(budget_s=DEFAULT_BUDGET_S):
-        """Begin one checks run's overall time budget for expressions (seconds, from the fact map)."""
-        clock["budget"] = budget_s
-        clock["deadline"] = time.monotonic() + budget_s
+        """Set the cumulative budget for expression work in this checks run."""
+        nonlocal budget, remaining
+        budget = remaining = budget_s
 
     evaluate.start = start
     return evaluate

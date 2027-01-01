@@ -45,6 +45,8 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from anvil.rlgym.common import GymError
+
 SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path", "expr", "rule_statuses",
            "rule_result",
            "zen_script", "dataset_label")
@@ -56,6 +58,10 @@ EPISODE_SOURCES = ("step_record", "trace", "setup", "expression", "expr")
 
 
 class FactMapError(ValueError):
+    pass
+
+
+class PathBudgetError(FactMapError):
     pass
 
 
@@ -515,6 +521,8 @@ def case_facts(fact_map, catalog, records, *, party=None, errors=None, entries=N
         elif source == "path":
             try:
                 out[fact] = _typed(path_aggregate(records, entry), item)
+            except PathBudgetError as error:
+                raise GymError("CONTENT_BLOCKED", f"{fact}: {error}") from error
             except FactMapError as error:
                 out[fact] = None
                 if errors is not None:
@@ -917,8 +925,7 @@ def path_aggregate(records, entry):
     targets. Counting distinct targets (count_targets) walks with a visited set, so a cycle never refuses it. Folding
     values along paths (sum, product, ...) refuses the fact, naming the cycle, only when the cycle lies on a path
     that reaches a target; a cycle off every such path is skipped. The walk stops at the fact map's `max_paths` (paths and edge steps, default 10,000) and
-    `time_budget_ms` (default 1,000): over either, the fact is unknown with the reason. Nothing here is written for
-    one use case.
+    `time_budget_ms` (default 1,000). Exceeding the time budget aborts the check.
     """
     import time
 
@@ -946,14 +953,19 @@ def path_aggregate(records, entry):
     cycles = []
     steps = [0]
 
+    def check_time():
+        if time.monotonic() >= deadline:
+            raise PathBudgetError(
+                f"Following the relation took longer than {entry.get('time_budget_ms', PATH_BUDGET_MS)}"
+                " ms (time_budget_ms)."
+            )
+
     def walk(node, trail, nodes):
         steps[0] += 1
         if len(paths) > cap or steps[0] > cap:
             raise FactMapError(f"The relation has more than {cap} paths from the start (max_paths); the fact is "
                                "unknown.")
-        if time.monotonic() > deadline:
-            raise FactMapError(f"Following the relation took longer than {entry.get('time_budget_ms', PATH_BUDGET_MS)}"
-                               " ms (time_budget_ms); the fact is unknown.")
+        check_time()
         nexts = out_edges.get(node, [])
         is_target = every or ((node in targets) if targets is not None else not nexts)
         if trail and is_target:
@@ -977,6 +989,7 @@ def path_aggregate(records, entry):
         seen, frontier = {origin}, [(origin, 0)]
         reached = set()
         while frontier:
+            check_time()
             node, depth = frontier.pop(0)  # breadth first: each node at its fewest hops
             steps[0] += 1
             if steps[0] > cap:
@@ -993,6 +1006,7 @@ def path_aggregate(records, entry):
                     seen.add(nxt)
                     frontier.append((nxt, depth + 1))
         reached.discard(origin)
+        check_time()
         return len(reached)
     walk(origin, [], [origin])
     if cycles:
@@ -1004,6 +1018,7 @@ def path_aggregate(records, entry):
         for row in rows:
             into.setdefault(row.get(edge["to"]), []).append(row.get(edge["from"]))
         while frontier:
+            check_time()
             for prev in into.get(frontier.pop(), []):
                 if prev not in reaches:
                     reaches.add(prev)
@@ -1011,8 +1026,6 @@ def path_aggregate(records, entry):
         for cycle in cycles:
             if any(n in reaches for n in cycle):
                 raise FactMapError("The relation has a cycle: " + " → ".join(str(n) for n in cycle))
-    if entry["then"] == "count_targets":
-        return len({node for node, _ in paths})
     per_path = [(node, _fold(trail, entry["combine"], scale)) for node, trail in paths]
     per_path = [(node, v) for node, v in per_path if v is not None]
     if entry.get("per_target"):
@@ -1020,5 +1033,8 @@ def path_aggregate(records, entry):
         for node, v in per_path:
             grouped.setdefault(node, []).append(v)
         folded = [_fold(vs, entry["per_target"]) for vs in grouped.values()]
-        return _fold([v for v in folded if v is not None], entry["then"])
-    return _fold([v for _, v in per_path], entry["then"])
+        result = _fold([v for v in folded if v is not None], entry["then"])
+    else:
+        result = _fold([v for _, v in per_path], entry["then"])
+    check_time()
+    return result

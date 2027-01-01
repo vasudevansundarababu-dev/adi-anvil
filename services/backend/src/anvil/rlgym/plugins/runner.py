@@ -125,11 +125,11 @@ def run(manifest, job, invoke=None):
     return _blocked(job, reason)
 
 
-def _docker(args, payload, timeout):
+def _docker(args, payload, timeout, *, timeout_grace=10):
     exe = images.docker()
     if not exe:
         raise GymError("VALIDATION_FAILED", "Docker is not installed on this machine")
     proc = subprocess.run(
-        [exe, *args], input=payload, capture_output=True, timeout=timeout + 10, check=False
+        [exe, *args], input=payload, capture_output=True, timeout=timeout + timeout_grace, check=False
     )
     return proc.returncode, proc.stdout, proc.stderr

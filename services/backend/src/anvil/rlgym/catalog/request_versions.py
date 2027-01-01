@@ -141,11 +141,12 @@ def _previous_request_dataset(ctx, project, release):
                SELECT id, document, sha256 FROM catalog.dataset_versions
                WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC LIMIT 1
            ) latest
-           JOIN catalog.dataset_request_receipts r ON r.workspace_id=%s
-             AND r.receipt->'dataset'->>'id'=latest.id::text
-           JOIN catalog.inbox_items i ON i.id=r.request_id AND i.workspace_id=r.workspace_id
-             AND i.project_id=%s
-           WHERE i.evidence->>'release_id'=%s AND i.evidence->>'library_request'='true'
+           JOIN catalog.dataset_request_jobs j ON j.workspace_id=%s AND j.project_id=%s AND j.state='succeeded'
+           JOIN catalog.dataset_request_receipts r ON r.request_id=j.request_id AND r.workspace_id=j.workspace_id
+           JOIN catalog.inbox_items i ON i.id=j.request_id AND i.workspace_id=j.workspace_id
+             AND i.project_id=j.project_id
+           WHERE coalesce(j.progress->'reconciliation'->'receipt', r.receipt)->'dataset'->>'id'=latest.id::text
+             AND i.evidence->>'release_id'=%s AND i.evidence->>'library_request'='true'
              AND i.evidence->'studio_design'->>'schema_version'='adi.bank-data.situation-input.v1'
              AND NOT (i.evidence ? 'suite_version_id')""",
         (ctx.ws, project, ctx.ws, project, release),
@@ -223,15 +224,16 @@ def _with_added_cases(original, bank, evidence, added):
     by_id = {case["case_id"]: case for case in bank.pop("cases")}
     bank.pop("case_kinds")
     require(set(ids) <= by_id.keys(), "HASH_MISMATCH", "The recorded snapshot is missing new cases")
+    old_rows = [{**case, "subject_party_id": case.get("variation") or case.get("subject_party_id")}
+                for case in original["cases"]]
     cases = datasets.customer_split(
-        [{key: value for key, value in case.items() if key != "split"} for case in original["cases"]]
-        + [by_id[identity] for identity in ids],
+        old_rows + [by_id[identity] for identity in ids],
         original["sampling_seed"], original["check_share"], original["test_share"],
     )
-    old_splits = {case["subject_party_id"]: case["split"] for case in original["cases"]}
+    old_splits = {case["subject_party_id"]: case["split"] for case in old_rows}
     for case in cases:
-        if case["subject_party_id"] in old_splits:
-            case["split"] = old_splits[case["subject_party_id"]]
+        if case["variation"] in old_splits:
+            case["split"] = old_splits[case["variation"]]
     return {**original, "bank": bank, "cases": cases}
 
 

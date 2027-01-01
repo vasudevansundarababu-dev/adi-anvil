@@ -27,6 +27,7 @@ tally (principle 19). Efficiency is passed beside them and never changes a score
 import json
 import re
 
+from anvil.rlgym.common import require
 from anvil.rlgym.zen_grading import compiler
 from anvil.rlgym.zen_grading import predicate as P
 
@@ -203,7 +204,8 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
             })
     answers = run_zen(model, inputs) if nodes and inputs else [{} for _ in inputs]
     by_case = {}
-    for (case_id, party), facts, answer in zip(index, inputs, answers):
+    for (case_id, party), facts, answer in zip(index, inputs, answers, strict=True):
+        require("error" not in answer, "CONTENT_BLOCKED", f"ZEN could not evaluate rules for case {case_id}.")
         by_case.setdefault(case_id, []).append((party, facts, answer))
     out = {}
     for c in cases:
@@ -276,7 +278,8 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
             row[node["id"]] = counts(statuses, fields, set(step.get("rules", [])))
         finputs.append(row)
     fanswers = run_zen(fmodel, finputs) if finputs else []
-    for c, answer in zip(cases, fanswers):
+    for c, answer in zip(cases, fanswers, strict=True):
+        require("error" not in answer, "CONTENT_BLOCKED", f"ZEN could not evaluate findings for case {c['case_id']}.")
         exp = out[c["case_id"]]
         exp["steps"] = {}
         for step, (node, _) in zip(plan["steps"], tables):

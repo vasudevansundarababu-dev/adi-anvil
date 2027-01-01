@@ -27,6 +27,21 @@ def private_fact(item):
     return item.get("grading_source") == SOURCE
 
 
+def plan_map(intake, plan, fmap):
+    """A plan can select the producer directly, with the map supplying its inputs."""
+    entries = dict((fmap or {}).get("facts") or {})
+    producers = getattr(intake, "value_rules", {})
+    for step in (plan or {}).get("steps", []):
+        for key in step.get("rules", []):
+            rule = producers.get(key)
+            if rule is None:
+                continue
+            entry = entries.setdefault(rule.fact, {"from": SOURCE, "rule": key})
+            if entry.get("from") != SOURCE or entry.get("rule") != key:
+                raise GymError("CONTENT_BLOCKED", f"{key}: conflicting sources for {rule.fact}.")
+    return {**(fmap or {}), "facts": entries}
+
+
 def dependencies(fact, nodes):
     seen, pending = set(), [fact]
     while pending:
@@ -182,7 +197,7 @@ def evaluate(rule, items, run_zen, catalog, many):
         {key: item["facts"][key] for key in rule.inputs if key in item["facts"]} for item in cases
     ]
     results = run_zen(model, inputs) if inputs else []
-    for item, result in zip(cases, results, strict=True):
+    for item, supplied, result in zip(cases, inputs, results, strict=True):
         nid = node["id"]
         value = (result.get("result") or {}).get(nid)
         row = next(
@@ -203,6 +218,8 @@ def evaluate(rule, items, run_zen, catalog, many):
             "table_sha256": digest,
             "matched_row": row,
             "value": value,
+            "inputs": {key: supplied.get(key) for key in rule.inputs},
+            "zen_trace": result.get("zen_trace") or result.get("trace", []),
         }
         if value is None:
             # An unknown earlier row prevents a later row from supplying the answer.

@@ -133,6 +133,40 @@ def case(case_id, **fields):
     return {"case_id": case_id, "case_kind": "synthetic", "records": {"application": [fields]}}
 
 
+def test_plan_value_rule_is_pinned_and_graded_from_episode_trace(design, local_zen):
+    catalog, source, fmap, plan = design
+    invoke, run_zen = local_zen
+    intake = library.read(source, catalog)
+    plan["steps"][0]["rules"].insert(0, PRODUCER)
+    fmap["facts"].pop("expected_band")
+    batch = answers.CaseBatch([
+        case("known", factor_count=4, stop_flag=False, review_ready=True),
+        case("missing", factor_count=4, review_ready=True),
+    ])
+    checked = service.evaluate_dataset(intake, plan, fmap, batch, run_zen)
+    assert checked["solvability"]["scorable"] == 2
+    assert checked["expected"]["known"]["rules"][CONSUMER]["status"] == "satisfied"
+    compiled = service.compile_library(intake, run_zen)
+    nodes, hashes = rules.tables_for(plan, {"compiled": compiled}, intake)
+    for case_id, expected in (("known", "high"), ("missing", "missing_information")):
+        answer = batch.documents[case_id]
+        row = next(r for r in answer["rules"] if r["rule"] == PRODUCER)
+        assert row["expected_result"] == expected
+        assert answer["pins"]["rules"][PRODUCER] == hashes[PRODUCER]
+        runner = rule_service.RuleService("episode", hashes, nodes, invoke=invoke)
+        request = {"step": "1", "rule": PRODUCER, "party": row["party"], "inputs": row["expected_inputs"]}
+        reply = runner.request({"episode_id": "episode", "tool": "rule.run", "request": request})
+        assert reply["result"] == ("pass" if case_id == "known" else "missing_information")
+        traces = list(runner.traces().values())
+        assert traces[0]["result"] == expected
+        assert traces[0]["matched_row"] == row["matched_row"]
+        assert traces[0]["zen_trace"]
+        grade = service.grade_episode(intake, plan, fmap, {"case_kind": "synthetic"}, {},
+                                      {"episode_id": "episode"}, run_zen, answer=answer, rule_traces=traces)
+        step = grade["steps"][0]["trace_grade"]
+        assert [call["rule"] for call in step["rules_called"]["right"]] == [PRODUCER]
+
+
 @pytest.fixture
 def local_zen():
     pytest.importorskip("zen")

@@ -7,10 +7,12 @@ The ZEN tests run the RL Gym's own pinned offline verifier image (no network) an
 import copy
 import json
 import pathlib
+import subprocess
 
 import pytest
 from zen_grading_fixture import CATALOG, FACT_MAP, LIBRARY, PLAN, REQUIREMENTS, case, zen_available
 
+from anvil.rlgym.common import GymError
 from anvil.rlgym.zen_grading import expressions, facts, grader, library
 
 needs_zen = pytest.mark.skipif(not zen_available(), reason="The offline ZEN verifier image is not built here")
@@ -52,13 +54,20 @@ def test_time_between_trace_events_is_a_run_fact_expression():
 
 
 @needs_zen
-def test_a_failing_expression_leaves_only_its_fact_unknown():
+def test_an_absent_expression_value_leaves_only_its_fact_unknown():
     catalog = {"a": {"type": "number", "availability": "case_data"}, "b": {"type": "number", "availability": "case_data"}}
-    fmap = {"facts": {"a": {"from": "expression", "expression": "records.nothing[0].x / 0"},
+    fmap = {"facts": {"a": {"from": "expression", "expression": "records.nothing[0].x"},
                       "b": {"from": "expression", "expression": "len(records.rows)"}}}
     item = {"facts": {}, "context": {"records": {"rows": [1, 2]}}}
     facts.resolve(fmap, catalog, [item], evaluate=expressions.zen_expressions())
     assert item["facts"] == {"b": 2}
+
+
+@needs_zen
+def test_zen_expression_error_is_distinct_from_a_null_result():
+    evaluate = expressions.zen_expressions()
+    with pytest.raises(GymError, match="could not evaluate expression fact invalid"):
+        evaluate([{"expressions": {"invalid": "not-valid("}, "context": {}}])
 
 
 def _fake_evaluate(jobs):
@@ -280,21 +289,41 @@ def test_expression_references_any_case_and_brackets():
         "Cash_Total", "ach-returns", "lower", "x"]
 
 
-def test_a_slow_expression_leaves_only_its_own_fact_unknown():
-    """Review fix 7: a batch that times out is retried per job, then per expression."""
-    import subprocess
+@pytest.mark.parametrize("failure", ["timeout", "exit", "bad_json", "incomplete"])
+def test_failed_expression_batch_refuses_the_entire_evaluation(failure):
+    calls = []
 
     def invoke(command, stdin, timeout):
-        jobs = json.loads(stdin)
-        if any("slow" in e for j in jobs for e in j["expressions"].values()):
+        calls.append(stdin)
+        if len(calls) == 1:
+            return 0, b'{"values":{"a":1},"errors":{}}\n', b""
+        if failure == "timeout":
             raise subprocess.TimeoutExpired(command, timeout)
-        return 0, json.dumps([{"values": {k: 1 for k in j["expressions"]}, "errors": {}} for j in jobs]).encode(), b""
+        if failure == "exit":
+            return 137, b"", b""
+        return 0, b"invalid" if failure == "bad_json" else b"", b""
 
-    evaluate = expressions.zen_expressions(invoke)  # the pinned manifest only; the container is the fake above
-    out = evaluate([{"expressions": {"a": "1", "b": "slow()"}, "context": {}},
-                    {"expressions": {"c": "2"}, "context": {}}])
-    assert out[0]["values"] == {"a": 1} and "did not finish" in out[0]["errors"]["b"]
-    assert out[1]["values"] == {"c": 1}
+    evaluate = expressions.zen_expressions(invoke, batch=1)
+    with pytest.raises(GymError, match="offline ZEN") as failure_info:
+        evaluate([{"expressions": {"a": "1"}, "context": {}},
+                  {"expressions": {"b": "2"}, "context": {}}])
+    assert failure_info.value.code == "CONTENT_BLOCKED"
+    assert len(calls) == 2
+
+
+def test_expression_batches_keep_the_full_context(monkeypatch):
+    jobs = [{"expressions": {"result": "len(records.rows) + facts.total"},
+             "context": {"records": {"rows": ["x" * 128]}, "facts": {"total": n}}} for n in range(3)]
+    delivered = []
+
+    def invoke(command, stdin, timeout):
+        [job] = [json.loads(line) for line in stdin.splitlines()]
+        delivered.append(job)
+        return 0, b'{"values":{"result":1},"errors":{}}\n', b""
+
+    monkeypatch.setattr(expressions, "MAX_BATCH_BYTES", 350)
+    assert len(expressions.zen_expressions(invoke)(jobs)) == len(jobs)
+    assert delivered == jobs
 
 
 def test_calendar_range_is_bounded():
@@ -470,16 +499,26 @@ def test_counting_nodes_reached_needs_no_cycle_refusal():
         facts.path_aggregate(edges, {**TRUST, "target": "any", "then": "sum"})
 
 
-def test_expressions_stop_at_the_checks_runs_overall_budget():
-    """Re-check C: past the checks run's overall time budget, the remaining facts are unknown with the reason."""
-    import subprocess
+def test_expressions_stop_at_the_checks_runs_overall_budget(monkeypatch):
+    from types import SimpleNamespace
+
+    now = 0
+    timeouts = []
 
     def invoke(command, stdin, timeout):
-        raise subprocess.TimeoutExpired(command, timeout)
+        nonlocal now
+        timeouts.append(timeout)
+        now += 3
+        return 0, b'{"values":{"a":1},"errors":{}}\n', b""
 
+    monkeypatch.setattr(expressions, "time", SimpleNamespace(monotonic=lambda: now))
     evaluate = expressions.zen_expressions(invoke)
-    evaluate.start(0)
-    out = evaluate([{"expressions": {"a": "1", "b": "2"}, "context": {}}])
-    assert out[0]["values"] == {} and all("time budget" in e for e in out[0]["errors"].values())
+    evaluate.start(5)
+    now += 10  # Other check work does not consume the expression budget.
+    jobs = [{"expressions": {"a": "1"}, "context": {}}]
+    assert evaluate(jobs)[0]["values"] == {"a": 1}
+    with pytest.raises(GymError, match="expression time budget"):
+        evaluate(jobs)
+    assert timeouts == [5, 2]  # A valid result arriving after the budget still fails.
     problems = facts.check_map({"facts": {}, "expression_budget_s": 0}, {})
     assert any(p["fact"] == "expression_budget_s" for p in problems)

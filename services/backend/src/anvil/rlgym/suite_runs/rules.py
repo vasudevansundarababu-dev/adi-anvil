@@ -94,7 +94,7 @@ def pinned_rules(c, ws, project, suite_version, dataset_id):
 
 
 def tables_for(plan, lib, intake):
-    keys = set(zen.plan_keys(plan)) & {rule.key for rule in intake.rules}
+    keys = set(zen.plan_keys(plan)) & ({rule.key for rule in intake.rules} | intake.value_rules.keys())
     compiled = lib["compiled"]["rules"]
     require(
         all((compiled.get(key) or {}).get("table") for key in keys),

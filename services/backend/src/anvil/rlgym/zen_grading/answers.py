@@ -88,15 +88,30 @@ def _required_operation(rule, fmap, expected_inputs, many):
 
 
 def make_case(case, plan, rules, catalog, fmap, many, details, rule_pins, *,
-              parties, guidance_versions, excluded=None):
+              parties, guidance_versions, produced=None, excluded=None):
     """Project a single evaluation into the case-answer contract without another case-table run."""
     case_id = case["case_id"]
     rows, guidance, missing, case_rows = [], [], [], []
     action_rows, reasons = [], []
     mapping = action_map.rule_entries(plan.get(action_map.FIELD))
+    produced = produced or {}
     for step in plan["steps"]:
         step_key = str(step["key"])
         for key in dict.fromkeys(step.get("rules", [])):
+            if key in produced:
+                result = produced[key]
+                identity = {"step": step_key, "rule": key, "party": {"id": case_id, "role": "case"}}
+                row = {
+                    **identity, "answer_evaluation": f"A-{case_id}-{len(rows) + 1:03d}",
+                    "kind": "case", "applies": True, "expected_inputs": result["inputs"],
+                    "expected_result": result.get("status") or result["value"],
+                    "matched_row": result["matched_row"],
+                }
+                rows.append(row)
+                case_rows.append(row)
+                missing.extend({**identity, "id": fact, "label": catalog[fact].get("label") or fact}
+                               for fact in result.get("missing_inputs", []))
+                continue
             if key in guidance_versions:
                 rule = guidance_versions[key]
                 subjects = parties if rule.subject == "party" else [{"id": case_id, "role": "case"}]
@@ -330,6 +345,9 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
         }
         for case, item in zip(cases, items, strict=True):
             case_id = case["case_id"]
+            produced = {result["rule"]: result for result in (item.get("rule_results") or {}).values()}
+            value_pins = {key: result["table_sha256"] for key, result in produced.items()
+                          if key in service.plan_keys(plan)}
             batch.documents[case_id] = make_case(
                 {**case, "fact_errors": item.get("fact_errors")},
                 plan,
@@ -338,9 +356,10 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
                 fmap,
                 intake.many,
                 details[case_id],
-                rule_pins,
+                {**rule_pins, **value_pins},
                 parties=_answer_parties(case, fmap, item),
                 guidance_versions=intake.guidance,
+                produced=produced,
                 excluded=excluded,
             )
             if case_id in model_pins:
