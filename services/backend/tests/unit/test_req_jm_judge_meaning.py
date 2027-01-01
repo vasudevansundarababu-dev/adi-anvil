@@ -206,8 +206,10 @@ def test_req_jm_the_calibration_receipt_pins_the_prompt_version_and_threshold(mo
             return None
 
     monkeypatch.setattr(sets, "latest_set", lambda *a: set_row)
-    monkeypatch.setattr(cal, "truths", lambda *a: {"a": {"r1": True}, "b": {"r1": False}})
+    revisions = [{"batch_id": "b1", "item_id": "a", "labeller_id": "sme", "revision": 2}]
+    monkeypatch.setattr(cal, "label_snapshot", lambda *a: ({"a": {"r1": True}, "b": {"r1": False}}, revisions))
     cal.calibrate(C(), "ws", version, ANTHROPIC, MockJudge(ANTHROPIC), "admin")
+    assert saved["receipt"]["label_revisions"] == revisions
     receipt = saved["receipt"]
     assert receipt["prompt_version"] == 2 and receipt["match_threshold"] == threshold()
     assert receipt["points"]["r1"]["rate"] == 1.0 and receipt["passed"] is True

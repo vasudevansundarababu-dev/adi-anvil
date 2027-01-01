@@ -366,7 +366,8 @@ def judges_view(ctx):
     rows = ctx.c.execute(
         """SELECT v.*, p.name AS project_name, a.actor_name AS approved_by, a.created_at AS approved_at
            FROM catalog.judge_versions v JOIN projects.projects p ON p.workspace_id=v.workspace_id AND p.project_id=v.project_id
-           LEFT JOIN catalog.judge_approvals a ON a.judge_version_id=v.id
+           LEFT JOIN LATERAL (SELECT actor_name, created_at FROM catalog.judge_approvals
+               WHERE judge_version_id=v.id ORDER BY revision DESC LIMIT 1) a ON true
            WHERE v.workspace_id=%s ORDER BY v.created_at DESC""",
         (ctx.ws,),
     ).fetchall()
@@ -392,29 +393,48 @@ def judge_view(ctx, version_id):
     v = ctx.c.execute(
         """SELECT v.*, p.name AS project_name, a.actor_name AS approved_by, a.created_at AS approved_at
            FROM catalog.judge_versions v JOIN projects.projects p ON p.workspace_id=v.workspace_id AND p.project_id=v.project_id
-           LEFT JOIN catalog.judge_approvals a ON a.judge_version_id=v.id WHERE v.workspace_id=%s AND v.id=%s""",
+           LEFT JOIN LATERAL (SELECT actor_name, created_at FROM catalog.judge_approvals
+               WHERE judge_version_id=v.id ORDER BY revision DESC LIMIT 1) a ON true
+           WHERE v.workspace_id=%s AND v.id=%s""",
         (ctx.ws, version_id),
     ).fetchone()
     require(v, "NOT_FOUND", "Judge version not found")
-    state = cal.calibration_state(ctx.c, ctx.ws, v)
+    state = cal.calibration_state(ctx.c, ctx.ws, v, pinned=False)
+    approval = cal.latest_approval(ctx.c, v["id"])
+    labels_changed = False
+    can_approve = True
     sets_out = {}
     for family, s in state.items():
         if not s["set"]:
             sets_out[family] = None
+            can_approve = False
             continue
-        truth = cal.truths(ctx.c, ctx.ws, s["set"])
+        truth, revisions = cal.label_snapshot(ctx.c, ctx.ws, s["set"])
+        pin = (approval["receipt"].get(family) or {}) if approval else {}
+        current = s["calibration"]
+        can_approve &= bool(s["passed"] and current["receipt"].get("label_revisions") == revisions)
         doc = s["set"]["document"]
+        set_ids = cal.set_ids(ctx.c, ctx.ws, s["set"])
+        if approval:
+            if "label_revisions" in pin:
+                labels_changed |= pin["label_revisions"] != revisions
+            labels_changed |= bool(ctx.c.execute(
+                """SELECT 1 FROM catalog.judge_labels l JOIN catalog.judge_batches b ON b.id=l.batch_id
+                   WHERE l.workspace_id=%s AND b.set_id = ANY(%s) AND l.revision>1
+                     AND l.labelled_at>%s LIMIT 1""",
+                (ctx.ws, set_ids, approval["created_at"]),
+            ).fetchone())
         batches = ctx.c.execute(
             """SELECT id, kind, state, attempts, last_error, delivery, created_at, jsonb_array_length(request->'items') AS items
-               FROM catalog.judge_batches WHERE workspace_id=%s AND set_id=%s ORDER BY created_at""",
-            (ctx.ws, s["set"]["id"]),
+               FROM catalog.judge_batches WHERE workspace_id=%s AND set_id = ANY(%s) ORDER BY created_at""",
+            (ctx.ws, set_ids),
         ).fetchall()
         sets_out[family] = {
             "id": str(s["set"]["id"]), "version": s["set"]["set_version"], "writer": doc["writer"],
             "items": len(doc["items"]), "labelled": sum(1 for t in truth.values() if t is not None),
             "tuning": sum(1 for i in doc["items"] if i["split"] == "tuning"),
             "exam": sum(1 for i in doc["items"] if i["split"] == "exam"),
-            "differ": len(cal.cross_checks_needed(ctx.c, ctx.ws, s["set"])),
+            "differ": sum(truth[item_id] is None for item_id in cal.cross_check_disagreements(ctx.c, ctx.ws, s["set"])),
             "batches": batches,
         }
     status, gap = status_of(ctx.c, ctx.ws, v)
@@ -422,6 +442,8 @@ def judge_view(ctx, version_id):
         "id": str(v["id"]), "version": v["version"], "sha256": v["sha256"], "project_id": v["project_id"],
         "project_name": v["project_name"], "document": v["document"], "status": status, "gap": gap,
         "approved_by": v["approved_by"], "approved_at": v["approved_at"],
+        "labels_changed_after_approval": labels_changed,
+        "can_approve": can_approve and (not approval or labels_changed),
         "sets": sets_out,
         "calibrations": {f: (s["calibration"]["receipt"] if s["calibration"] else None) for f, s in state.items()},
     }

@@ -1,5 +1,13 @@
 # Build status
 
+## Calibration label revisions · A-611
+
+The calibration link reads the SME's label revisions until Authoring acknowledges
+the judge approval. The exam records the revisions it used and the approval pins
+that exam. The link withdraws unsent second opinions when the amended first label
+agrees with the designed label. Refused second opinions stay refused and their
+reason appears on the judge page. Existing run eligibility continues to use the
+same passing criteria.
 ## Judge calibration in V4 run reports · A-609
 
 The screen and PDF show the same Judge calibration section. It uses the judge
