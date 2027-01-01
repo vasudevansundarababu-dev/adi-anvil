@@ -18,6 +18,7 @@ from pathlib import Path
 
 from anvil.rlgym.common import GymError
 from anvil.rlgym.judge.families import ANTHROPIC, GOOGLE
+from anvil.rlgym.live.gateway import EXCERPT, scrub
 from anvil.workspace_costs import billed_cost, managed
 
 CLAUDE_JUDGE_MODEL = "claude-sonnet-5-5"
@@ -144,6 +145,13 @@ def marker(point_text):
     return "On " + point_text.rstrip(".").lower() + ":"
 
 
+def _claude_sampling(model, temperature):
+    # Claude 5 Messages rejects explicit sampling parameters with HTTP 400.
+    if re.match(r"^claude-(?:fable|opus|sonnet|haiku)-5(?:-|$)", model):
+        return {}
+    return {"temperature": temperature}
+
+
 class AnthropicJudge(JudgeClient):
     def __init__(self, model=None):
         values = _private_values()
@@ -157,11 +165,9 @@ class AnthropicJudge(JudgeClient):
         import anthropic
 
         client = anthropic.Anthropic(api_key=self._key, max_retries=0)
-        # Claude 5 Messages rejects explicit sampling parameters with HTTP 400.
-        sampling = {} if re.match(r"^claude-(?:fable|opus|sonnet|haiku)-5(?:-|$)", self.model) else {"temperature": 0}
         reply = client.messages.create(
             model=self.model, max_tokens=MAX_OUT, system=system,
-            messages=[{"role": "user", "content": user}], **sampling,
+            messages=[{"role": "user", "content": user}], **_claude_sampling(self.model, 0),
         )
         usage = reply.usage
         cached = usage.cache_read_input_tokens or 0
@@ -304,10 +310,31 @@ class AnthropicWriter(MockWriter):
         import anthropic
 
         client = anthropic.Anthropic(api_key=self._key, max_retries=0)
-        reply = client.messages.create(
-            model=self.model, max_tokens=MAX_OUT, temperature=0.7, system=WRITER_SYSTEM,
-            messages=[{"role": "user", "content": writer_message(case, cover, omit)}],
-        )
+        user = writer_message(case, cover, omit)
+        try:
+            reply = client.messages.create(
+                model=self.model, max_tokens=MAX_OUT, system=WRITER_SYSTEM,
+                messages=[{"role": "user", "content": user}], **_claude_sampling(self.model, 0.7),
+            )
+        except anthropic.APIStatusError as error:
+            # The SDK exception string can contain the whole response. Only use the provider's error message.
+            envelope = error.body.get("error") if isinstance(error.body, dict) else None
+            message = envelope.get("message") if isinstance(envelope, dict) else None
+            reason = f"HTTP {error.status_code}"
+            if isinstance(message, str) and message.strip():
+                lines = user.splitlines()
+                prompt_parts = [WRITER_SYSTEM, user, *(line.removeprefix("- ") for line in lines)]
+                # A rejection can also quote a string from the JSON facts or answer on its own.
+                _, facts, _, answer, *_ = lines
+                for value in re.findall(r'"(?:\\.|[^"\\])*"', f"{facts}\n{answer}"):
+                    prompt_parts.extend((value, json.loads(value)))
+                message = scrub(message.replace(self._key, "[redacted]"), prompt_parts)
+                reason = " ".join(message.split())[:EXCERPT]
+            raise GymError("CONTENT_BLOCKED", f"Claude calibration writer failed: {reason}") from None
+        except anthropic.APIConnectionError as error:
+            raise GymError("CONTENT_BLOCKED", f"Claude calibration writer failed: {error.message}") from None
+        except anthropic.APIError:
+            raise GymError("CONTENT_BLOCKED", "Claude calibration writer did not receive a valid response.") from None
         return "".join(b.text for b in reply.content if getattr(b, "type", "") == "text").strip()
 
 
