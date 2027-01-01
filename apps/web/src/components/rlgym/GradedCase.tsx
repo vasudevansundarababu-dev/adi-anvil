@@ -217,7 +217,8 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
           {notScored.length > 0 && <p>Not scored: {notScored.map((r) => `${r.rule} (step ${r.step}: ${r.reason})`).join('; ')}.</p>}
         </Message>
         {!!g.result.fact_errors?.length && <Message kind="warning" title="Facts that could not be evaluated">
-          <ul>{g.result.fact_errors.map(({ fact, error }) => <li key={fact}><b>{fact}</b> · {error}</li>)}</ul>
+          <ul>{[...new Map(g.result.fact_errors.map((e) => [`${e.fact}\u0000${e.error}`, e])).entries()]
+            .map(([key, { fact, error }]) => <li key={key}><b>{fact}</b> · {error}</li>)}</ul>
         </Message>}
         {missing.length > 0 && <Table title="Items the agent must ask for" emptyText="Nothing is missing."
           rows={missing.map(([rule, facts]) => ({ id: rule, values: { rule, facts: facts.join(', ') || 'the item' } }))}
