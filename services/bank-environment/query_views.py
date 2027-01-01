@@ -32,6 +32,9 @@ def library_rows(bank, table):
                 row.update({key: version[key] for key in ("version", "text", "text_sha256", "supersedes")
                             if key in version})
                 row.update({"effective_from": effective.get("from"), "effective_mode": effective.get("mode")})
+                # Decision #106: whether rule.run has this version pinned, its Setup steps and its input fields, as
+                # the RL Gym's library revision carries them (served only where the spec declares them).
+                row.update({key: version[key] for key in ("pinned", "steps", "inputs") if key in version})
                 if regulation:
                     row.update({"regulation_id": rule["rule_id"], "version": str(version["version"])})
                 rows.append(row)

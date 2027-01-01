@@ -635,8 +635,8 @@ def assignment(template, case, subject, opening, *, rule_steps=None, operations=
             notes.append("finishing step")
         if step.get("needs_first"):
             notes.append("needs first: " + ", ".join(step["needs_first"]))
-        if step.get("rule_refs"):
-            notes.append("rules: " + ", ".join(step["rule_refs"]))
+        # Decision #105: no rules are named here. A step's `rule_refs` are the template's rule needs, not the
+        # project's rules; the agent finds the project's rules itself (policy.read).
         if rule_steps and step["name"] in rule_steps:
             notes.append(f"rule.run step key: {rule_steps[step['name']]}")
         lines.append(f"{number}. {step['name']} ({'; '.join(notes)})")

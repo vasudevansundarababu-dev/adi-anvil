@@ -118,6 +118,23 @@ class BankReads:
     def parties(self):
         return self.refs("m_client", "public.m_client") | ({self.subject} if self.subject else set())
 
+    def case_party_ids(self):
+        """Decision #106, harness only (never an agent operation): each of the case's own parties' external id beside its
+        native client id, so grading can treat the two ids of one party as one. Nothing else of the party."""
+        rows = []
+        for party in sorted(self.parties()):
+            if self.api is None:
+                found = [row for row in self.bank.collection("m_client") if row.get("external_id") == party]
+                native = found[0].get("id") if len(found) == 1 else None
+            else:
+                try:
+                    native = self.client(party).get("id")
+                except Refused:
+                    native = None
+            if native is not None:
+                rows.append({"external_id": party, "id": native})
+        return rows
+
     def client(self, external_id):
         if not isinstance(external_id, str) or external_id not in self.parties():
             raise Refused("outside_task_scope")

@@ -312,7 +312,7 @@ def test_mock_episode_uses_saved_answer_and_seals_private_callback_traces(monkey
             refused = session.act("rule.run", {**request, "rule": "R-ID-NUMBER@2"})
             assert refused["output"] == {
                 "refused": "unpinned_version",
-                "message": "This version is not pinned.",
+                "message": "This version is not pinned. The pinned version is R-ID-NUMBER@1.",
             }
             called = session.act("rule.run", request)
             reply = called["output"]

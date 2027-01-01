@@ -88,6 +88,15 @@ def run_rule(episode_id, arguments):
     raise RuleUnavailable
 
 
+def library_match(row, key, value):
+    """A library read's filter. `step` (decision #106) keeps the rows whose Setup steps include that step, by name or by
+    rule.run step key; every other argument is equality on the row's field."""
+    if key == "step":
+        return any(isinstance(step, dict) and value in (step.get("name"), step.get("key"))
+                   for step in row.get("steps") or ())
+    return row.get(key) == value
+
+
 def clock_value(text, zone=timezone.utc):
     value = datetime.fromisoformat(text)
     return value if value.tzinfo else value.replace(tzinfo=zone)
@@ -442,7 +451,7 @@ class Bank:
         if isinstance(route, str) and route.startswith("environment GET /library/"):
             table = "library_" + route.split("/library/", 1)[1].split("?", 1)[0]
             rows = [{f"env.{table}": row} for row in library_rows(self, table)
-                    if all(row.get(key) == value for key, value in arguments.items())]
+                    if all(library_match(row, key, value) for key, value in arguments.items())]
             return reads.project(tool["tool_id"], schema, arguments, rows)
         if name == "report":
             return reads.reports(schema, arguments)
@@ -766,6 +775,10 @@ class Handler(BaseHTTPRequestHandler):
                 if bank.spec is None or bank.read_scope is None or data.get("generation") != bank.generation:
                     raise Refused("wrong_reset_generation")
                 self.respond(200, {"records": fact_records(bank, data["fields"])})
+            elif self.path == "/case-parties":
+                if bank.spec is None or data.get("generation") != bank.generation:
+                    raise Refused("wrong_reset_generation")
+                self.respond(200, {"collections": {"public.m_client": BankReads(bank).case_party_ids()}})
             elif self.path == "/step":
                 self.respond(200, bank.step(data))
             else:
