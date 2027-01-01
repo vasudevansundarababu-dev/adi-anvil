@@ -398,6 +398,27 @@ def _append_snapshot_situation(c, job, evidence):
         _save_outcome(c, job, {"stage": "Dataset saved. Make it ready to create a suite.", "completed": 2, "total": 2},
                       {"added": added, "dataset": jsonable_encoder(row),
                        "cases": _readback(added, document, evidence["case_kind"])})
+    _send_next_part(c, ctx, job, evidence)
+
+
+def _send_next_part(c, ctx, job, evidence):
+    """A Data Studio request of several situations: once this part is in the bank, the next is recorded and sent
+    under the same person, on the bank revision this part left (Studio takes one situation per bank revision)."""
+    from anvil.rlgym.catalog import data_sets
+
+    if not (evidence.get("request") or {}).get("remaining"):
+        return
+    try:
+        with c.transaction():
+            following = data_sets.next_part(ctx, job["project_id"], evidence)
+    except GymError as error:
+        following, problem = None, error.message
+    else:
+        problem = None
+    c.execute(
+        """UPDATE catalog.dataset_request_jobs SET progress=progress || %s WHERE request_id=%s""",
+        (Jsonb({"next_part": following, **({"next_part_refused": problem} if problem else {})}), job["request_id"]),
+    )
 
 
 def tick():

@@ -398,10 +398,8 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                   ]} />
                 {current === 'tasks' ? (tasksReadable ? <TasksTab project={id} /> : null)
                   : current === 'exports' ? <ExportsTab project={id} />
-                    : current === 'data' ? <>
-                      <DataStudio project={id} />
-                      <LibraryGrading project={id} view="data" />
-                    </> : current === 'run' ? <RunArea key={id} project={id} view={rest[0] ?? ''} rest={rest.slice(1)} />
+                    : current === 'data' ? <DataStudio key={id} project={id} view={rest[0] ?? ''} />
+                      : current === 'run' ? <RunArea key={id} project={id} view={rest[0] ?? ''} rest={rest.slice(1)} />
                       : <LibraryGrading project={id} view="rules" />}
               </>}
             </main>
