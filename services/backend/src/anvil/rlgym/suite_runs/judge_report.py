@@ -3,6 +3,7 @@
 from collections import defaultdict
 from datetime import UTC
 
+from anvil.rlgym.judge.calibration_set import first_set_version
 from anvil.rlgym.judge.families import JUDGE_FAMILIES, LABEL
 from anvil.rlgym.suite_runs.grading import JUDGE
 from anvil.rlgym.zen_grading.readiness import is_derived
@@ -97,7 +98,7 @@ def _labellers(c, ws, version, family, set_row, cutoff, *, include_cross_checks)
            FROM catalog.judge_labels l
            JOIN catalog.judge_batches b ON b.id=l.batch_id AND b.workspace_id=l.workspace_id
            JOIN catalog.judge_sets s ON s.id=b.set_id AND s.workspace_id=b.workspace_id
-           WHERE l.workspace_id=%s AND s.judge_version_id=%s AND s.judge_family=%s AND s.set_version<=%s
+           WHERE l.workspace_id=%s AND s.judge_version_id=%s AND s.judge_family=%s AND s.set_version BETWEEN %s AND %s
              AND l.item_id=ANY(%s) AND l.read_at<=%s
              AND (b.kind IN ('label','spot_check') OR (%s AND b.kind='cross_check'))
            ORDER BY b.kind,l.item_id,l.labelled_at,l.labeller_id""",
@@ -105,6 +106,7 @@ def _labellers(c, ws, version, family, set_row, cutoff, *, include_cross_checks)
             ws,
             version["id"],
             family,
+            first_set_version(set_row),
             set_row["set_version"],
             [item["item_id"] for item in set_row["document"]["items"]],
             cutoff,

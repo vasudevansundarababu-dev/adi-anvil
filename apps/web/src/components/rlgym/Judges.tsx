@@ -33,6 +33,7 @@ type Receipt = {
 };
 type SetInfo = {
   id: string; version: number; writer: { family: string; model: string }; items: number; labelled: number; tuning: number; exam: number; differ: number;
+  replaces: number | null; dropped: string[];
   batches: { id: string; kind: string; state: string; attempts: number; last_error: string | null; delivery: { assigned_to?: string } | null; created_at: string; items: number }[];
 };
 type Detail = {
@@ -47,6 +48,7 @@ type Detail = {
   };
   sets: Record<Family, SetInfo | null>;
   calibrations: Record<Family, Receipt | null>;
+  superseded_calibrations: { id: string; family: Family; version: number; created_at: string; passed: boolean; points: Receipt['points'] }[];
 };
 
 export function Judges({ parts }: { parts: string[] }) {
@@ -147,6 +149,10 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
               </div>
               <small>{d.project_name} · step {d.document.step} · judge version <Hash value={d.sha256} /></small>
               {d.labels_changed_after_approval && <p role="status">Labels changed after approval; calibrate again.</p>}
+              {FAMILIES.map((family) => {
+                const replaced = d.sets[family]?.replaces;
+                return replaced ? <p key={family}>{NAME[family]} · Set v{replaced + 1} replaces v{replaced}</p> : null;
+              })}
               <Tabs items={tabs} current={tab} />
               {tab === 'card' && (
                 <>
@@ -185,7 +191,16 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
                         const s = d.sets[f];
                         return s ? (
                           <tr key={f}>
-                            <td>{NAME[f]}</td><td>v{s.version}</td><td>{s.writer.model}</td><td>{s.items}</td><td>{s.labelled} of {s.items}</td>
+                            <td>{NAME[f]}</td>
+                            <td>v{s.version}</td>
+                            <td>{s.writer.model}</td>
+                            <td>{s.items}{s.dropped.length > 0 && (
+                              <details>
+                                <summary>{s.dropped.length} write-ups dropped</summary>
+                                <ul>{[...new Set(s.dropped)].map((reason) => <li key={reason}>{reason}</li>)}</ul>
+                              </details>
+                            )}</td>
+                            <td>{s.labelled} of {s.items}</td>
                             <td>{s.tuning} tuning, {s.exam} exam</td><td>{s.differ ? `${s.differ} labels differ from the design; the SME's label is used` : 'None'}</td>
                             <td>{s.batches.map((b) => (
                               <div key={b.id}><Badge state={b.state === 'delivered' ? 'ready' : b.state === 'refused' ? 'blocked' : 'queued'} label={b.state} /> {b.kind.replace('_', ' ')} · {b.items}{b.delivery?.assigned_to && ` · ${b.delivery.assigned_to}`}{b.kind !== 'cross_check' && b.last_error && ` · ${b.last_error}`} · {when(b.created_at)}</div>
@@ -205,6 +220,19 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
                       <Button key={f} disabled={busy || !d.sets[f]} onClick={() => void act(`${base}/calibrations`, { family: f })}>Run calibration: {NAME[f]}</Button>
                     ))}
                   </div>
+                  {d.superseded_calibrations.length > 0 && (
+                    <details>
+                      <summary>Earlier calibration results</summary>
+                      <ul>{d.superseded_calibrations.map((exam) => (
+                        <li key={exam.id}>
+                          {NAME[exam.family]} · Set v{exam.version} · {exam.passed ? 'Passed' : 'Failed'} · {when(exam.created_at)}
+                          {Object.entries(exam.points ?? {}).map(([point, result]) => (
+                            <div key={point}>{point} · {result.agree} of {result.total} agreed</div>
+                          ))}
+                        </li>
+                      ))}</ul>
+                    </details>
+                  )}
                   <div className="table-wrap">
                     <table>
                       <thead><tr><th>Point</th>{FAMILIES.map((f) => <th key={f}>{NAME[f]}</th>)}</tr></thead>

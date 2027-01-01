@@ -20,6 +20,14 @@ from anvil.rlgym.plugins.contract import jcs_sha256
 log = logging.getLogger(__name__)
 PUSH = "/api/v1/integrations/rl-gym/calibration-batches"
 
+# A rewritten lineage starts fresh label batches; the old requests stay in history.
+CURRENT_LINEAGE = """NOT EXISTS (
+    SELECT 1 FROM catalog.judge_sets newer
+    WHERE newer.workspace_id=s.workspace_id AND newer.judge_version_id=s.judge_version_id
+      AND newer.judge_family=s.judge_family
+      AND (newer.document #>> '{writing,first_set_version}')::int > s.set_version
+)"""
+
 
 def _key():
     key = os.environ.get("RLGYM_AUTHORING_ANVIL_KEY") or os.environ.get("RLGYM_ANVIL_KEY")
@@ -97,10 +105,11 @@ def batch_approved(c, batch):
 def requeue_refused(c, workspace_id, version_id):
     """Give the refused batches a new delivery attempt budget, using the stored requests and batch IDs."""
     c.execute(
-        """UPDATE catalog.judge_batches b SET state='pending',attempts=0,last_error=NULL
+        f"""UPDATE catalog.judge_batches b SET state='pending',attempts=0,last_error=NULL
            FROM catalog.judge_sets s
            WHERE b.workspace_id=%s AND s.workspace_id=b.workspace_id AND s.id=b.set_id
-             AND s.judge_version_id=%s AND b.state='refused' AND b.kind<>'cross_check'""",
+             AND s.judge_version_id=%s AND b.state='refused' AND b.kind<>'cross_check'
+             AND (b.kind='spot_check' OR {CURRENT_LINEAGE})""",
         (workspace_id, version_id),
     )
 
@@ -117,12 +126,12 @@ def tick(transport=None):
                 (ws,),
             )
             pending = c.execute(
-                """SELECT b.*, s.judge_family, s.set_version, s.judge_version_id FROM catalog.judge_batches b
+                f"""SELECT b.*, s.judge_family, s.set_version, s.judge_version_id FROM catalog.judge_batches b
                    JOIN catalog.judge_sets s ON s.id=b.set_id AND s.workspace_id=b.workspace_id
                    JOIN catalog.judge_versions v ON v.id=s.judge_version_id AND v.workspace_id=b.workspace_id
                    JOIN projects.projects p ON p.workspace_id=v.workspace_id AND p.project_id=v.project_id
                    WHERE b.workspace_id=%s AND b.state='pending' AND b.attempts < 20 AND p.state<>'archived'
-                     AND b.kind<>'cross_check'
+                     AND b.kind<>'cross_check' AND (b.kind='spot_check' OR {CURRENT_LINEAGE})
                    ORDER BY b.created_at,b.id LIMIT 20 FOR UPDATE OF b SKIP LOCKED""",
                 (ws,),
             ).fetchall()

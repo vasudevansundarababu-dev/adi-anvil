@@ -53,6 +53,7 @@ class Records:
                     "passed": good,
                     "created_at": BEFORE,
                     "document": {
+                        **({"writing": {"first_set_version": 2}} if family == "google" else {}),
                         "writer": {"provider": "writer", "model": f"writer-for-{family}-2"},
                         "items": [
                             {"item_id": "one", "split": "tuning"},
@@ -77,7 +78,7 @@ class Records:
             )
         if "judge_labels" in sql:
             assert args[0] == "workspace"
-            assert args[3:] == (2, ["one", "two"], BEFORE, args[2] != "google")
+            assert args[3:] == (2 if args[2] == "google" else 1, 2, ["one", "two"], BEFORE, args[2] != "google")
             return SimpleNamespace(
                 fetchall=lambda: [{"labeller_name": "SME Reviewer", "labelled_at": BEFORE}]
             )

@@ -67,10 +67,12 @@ def _labels(c, workspace_id, set_ids):
 
 
 def set_ids(c, workspace_id, set_row):
-    """All versions of this set (labels on earlier versions still count for the same items)."""
+    """Sets in this narrative lineage, including ancestors kept by spot-check versions."""
     return [r["id"] for r in c.execute(
-        """SELECT id FROM catalog.judge_sets WHERE workspace_id=%s AND judge_version_id=%s AND judge_family=%s""",
-        (workspace_id, set_row["judge_version_id"], set_row["judge_family"]),
+        """SELECT id FROM catalog.judge_sets WHERE workspace_id=%s AND judge_version_id=%s AND judge_family=%s
+           AND set_version BETWEEN %s AND %s""",
+        (workspace_id, set_row["judge_version_id"], set_row["judge_family"],
+         sets.first_set_version(set_row), set_row["set_version"]),
     ).fetchall()]
 
 
@@ -218,12 +220,22 @@ def latest_approval(c, version_id):
     ).fetchone()
 
 
+def approval_applies(approval, set_rows):
+    """An approval pins a receipt in the current narrative lineage."""
+    return bool(approval) and all(
+        (approval["receipt"].get(family) or {}).get("set_version", 1) >= sets.first_set_version(row)
+        for family, row in set_rows.items()
+    )
+
+
 def calibration_state(c, workspace_id, version, *, pinned=True):
     """Per family, the approved receipt when pinned, otherwise the latest exam on the latest set."""
     approval = latest_approval(c, version["id"]) if pinned else None
+    set_rows = {family: sets.latest_set(c, workspace_id, version["id"], family) for family in JUDGE_FAMILIES}
+    if not approval_applies(approval, set_rows):
+        approval = None
     out = {}
-    for family in JUDGE_FAMILIES:
-        set_row = sets.latest_set(c, workspace_id, version["id"], family)
+    for family, set_row in set_rows.items():
         pin = (approval["receipt"].get(family) or {}).get("calibration_id") if approval else None
         cal = c.execute(
             """SELECT * FROM catalog.judge_calibrations WHERE workspace_id=%s AND judge_version_id=%s AND judge_family=%s
@@ -233,6 +245,15 @@ def calibration_state(c, workspace_id, version, *, pinned=True):
         ).fetchone()
         out[family] = {"set": set_row, "calibration": cal, "passed": bool(cal and cal["passed"])}
     return out
+
+
+def active_approval(c, workspace_id, version_id):
+    approval = latest_approval(c, version_id)
+    if approval and approval_applies(approval, {
+        family: sets.latest_set(c, workspace_id, version_id, family) for family in JUDGE_FAMILIES
+    }):
+        return approval
+    return None
 
 
 def approve(ctx, version_id):
@@ -371,5 +392,6 @@ def fold_spot_checks(c, workspace_id, version):
                 {k: v for k, v in a.items() if k != "source_note"} for a in added
             ]
             made.append(sets.save_set(c, workspace_id, version["id"], family, items, set_row["document"]["writer"],
-                                      set_version=set_row["set_version"] + 1))
+                                      set_version=set_row["set_version"] + 1,
+                                      writing=set_row["document"].get("writing")))
     return made

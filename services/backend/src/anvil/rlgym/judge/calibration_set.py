@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 
 from anvil.rlgym.catalog import setup_clause
 from anvil.rlgym.common import GymError, require
+from anvil.rlgym.judge import writer_contract
 from anvil.rlgym.judge.families import JUDGE_FAMILIES, LABEL, writer_family_for
 from anvil.rlgym.judge.prompt import prompt_record
 from anvil.rlgym.judge.providers import configured_judges
@@ -124,20 +125,42 @@ def _note(writer, case_id, omitted):
     return f"Machine-written by {writer['model']} ({writer['provider']}) from Synthetic Bank case {case_id}. Designed: {told}."
 
 
-def write_items(points, cases, writer, judge_family, target=TARGET):
+def _write(case, cover, omit, writer):
+    reason = None
+    for _ in range(writer_contract.ATTEMPTS):
+        try:
+            text = writer.write({**case, "revision_reason": reason}, cover, omit)
+        except GymError as error:
+            if error.code == "CALIBRATION_NARRATIVE_INVALID":
+                return None, error.message  # Authoring's own attempts are exhausted.
+            raise
+        reason = writer_contract.refusal(text, [*cover, *omit], case.get("records_decisions", False))
+        if not reason:
+            return text.strip(), None
+    return None, reason
+
+
+def write_items(points, cases, writer, judge_family, target=TARGET, *, dropped=None):
     """Good narratives and broken variants, each with its designed label. Raises if a point is not covered both ways."""
     if writer.family == judge_family:
         raise GymError("CONFLICT", "The calibration writer must be from a different family than the judge.")
     if not cases:
         raise GymError("CONFLICT", "No Synthetic Bank cases with facts and right answers were available to write from.")
-    variants = [[]] + [[p] for p in points]
+    variants = {"good": [], **{f"missing:{point['id']}": [point] for point in points}}
     needed = math.ceil(target / len(variants))
-    items = []
-    for case in cases[:needed]:
-        for omitted in variants:
+    counts = dict.fromkeys(variants, 0)
+    items, refusals = [], []
+    for case in cases:
+        for variant, omitted in variants.items():
+            if counts[variant] >= needed:
+                continue
             cover = [p for p in points if p not in omitted]
-            text = writer.write(case, cover, omitted)
+            text, reason = _write(case, cover, omitted, writer)
+            if reason:
+                refusals.append({"case_id": case["case_id"], "variant": variant, "reason": reason})
+                continue
             designed = {p["id"]: p not in omitted for p in points}
+            counts[variant] += 1
             items.append(
                 {
                     "item_id": f"n{len(items) + 1:03d}",
@@ -145,14 +168,20 @@ def write_items(points, cases, writer, judge_family, target=TARGET):
                     "narrative_sha256": jcs_sha256(text),
                     "designed": designed,
                     "origin": "machine",
-                    "variant": "good" if not omitted else "missing:" + omitted[0]["id"],
+                    "variant": variant,
                     "source": {"case_id": case["case_id"], "note": _note(writer.record(), case["case_id"], omitted)},
                 }
             )
+        if all(count == needed for count in counts.values()):
+            break
     for p in points:
         values = {item["designed"][p["id"]] for item in items}
         if values != {True, False}:
-            raise GymError("CONFLICT", f"Point {p['id']} is not covered both ways in the set.")
+            reasons = " ".join(dict.fromkeys(item["reason"] for item in refusals))
+            raise GymError("CONFLICT", f"Point {p['id']} is not covered both ways in the set. {reasons}".strip(),
+                           {"dropped": refusals})
+    if dropped is not None:
+        dropped.extend(refusals)
     return items
 
 
@@ -177,14 +206,16 @@ def latest_set(c, workspace_id, version_id, family):
     ).fetchone()
 
 
-def save_set(c, workspace_id, version_id, family, items, writer_record, set_version=1):
+def save_set(c, workspace_id, version_id, family, items, writer_record, set_version=1, *, writing=None):
     seed = jcs_sha256({"version": str(version_id), "family": family, "set_version": set_version})
     document = {
         "judge_family": family,
         "writer": writer_record,
-        "items": split(items, seed) if set_version == 1 else items,
+        "items": split(items, seed) if set_version == 1 or any("split" not in i for i in items) else items,
         "split_seed": seed,
     }
+    if writing is not None:
+        document["writing"] = writing
     if writer_record["family"] == family:
         raise GymError("CONFLICT", "The calibration writer must be from a different family than the judge.")
     return c.execute(
@@ -194,18 +225,32 @@ def save_set(c, workspace_id, version_id, family, items, writer_record, set_vers
     ).fetchone()
 
 
+def needs_writing(set_row):
+    return not set_row or (set_row["document"].get("writing") or {}).get("contract", 0) < writer_contract.VERSION
+
+
+def first_set_version(set_row):
+    """The first set in this lineage, before any spot-check versions."""
+    return ((set_row or {}).get("document", {}).get("writing") or {}).get("first_set_version", 1)
+
+
 def make_sets(c, workspace_id, version, cases, writers):
-    """At eval Make ready: one set per judge family that has none yet. `writers` maps judge family -> writer."""
+    """Create missing sets and replace sets that used an older writer contract."""
     made = []
     points = version["document"]["points"]
     for family in JUDGE_FAMILIES:
-        if latest_set(c, workspace_id, version["id"], family):
+        previous = latest_set(c, workspace_id, version["id"], family)
+        if not needs_writing(previous):
             continue
         writer = writers[family]
         if writer.family != writer_family_for(family):
             raise GymError("CONFLICT", f"The {LABEL[family]} judge's set must be written by the other family.")
-        items = write_items(points, cases, writer, family)
-        made.append(save_set(c, workspace_id, version["id"], family, items, writer.record()))
+        dropped = []
+        items = write_items(points, cases, writer, family, dropped=dropped)
+        set_version = previous["set_version"] + 1 if previous else 1
+        writing = {"contract": writer_contract.VERSION, "first_set_version": set_version, "dropped": dropped}
+        made.append(save_set(c, workspace_id, version["id"], family, items, writer.record(),
+                             set_version=set_version, writing=writing))
     return made
 
 

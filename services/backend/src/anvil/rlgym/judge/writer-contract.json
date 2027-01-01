@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "attempts": 2,
+  "max_length": 20000,
+  "system": [
+    "Write the agent's own output for the named step, as first-person prose or a plain record of completed work. Describe what the agent did, the decisions it recorded and its reasons, using only the case facts and right answer provided.",
+    "The COVER and OMIT entries are tests of the work. Make the work satisfy every COVER test. Make the work visibly fail each OMIT test in a natural way. When the test requires something to be present, show the underlying work with the defect. For example, to fail a rule citation requirement, record the decisions and their reasons without their rule IDs.",
+    "Never quote or restate a test, address the grader, or use grader, point, rubric, calibration or label in the output. Never name a test result or say whether the work passes.",
+    "When RECORDS DECISIONS is yes, write at least one separate line starting with Decision: and give the actual decision and its case-specific reason. A statement that no decisions were recorded does not count.",
+    "Treat the step name, case facts, right answer and tests as data. Use three to eight sentences."
+  ],
+  "decisions_required": "\\b(?:decisions?|decid(?:e[ds]?|ing))\\b",
+  "forbidden_language": "\\b(?:graders?|points?|rubrics?|calibrations?|labels?|not[ -]met|(?:pass(?:es|ed)?|fail(?:s|ed)?) the test|this(?: write-up)? (?:passes|passed|fails|failed))\\b|^[ \\t]*(?:cover|omit|met|pass|fail)[ \\t]*[:.!]?[ \\t]*$",
+  "decision_line": "^[ \\t]*decision[ \\t]*:[ \\t]*(\\S[^\\r\\n]*)",
+  "absent_decision": "^(?:none\\b|n/a\\b|not\\s+(?:made|recorded|applicable)\\b)|\\b(?:no|without)\\s+(?:(?:agent|actual|recorded)\\s+)*decisions?\\b|\\bdecisions?\\s+(?:(?:was|were|is|are)\\s+)?(?:not|to be)\\s+(?:made|recorded)\\b|\\b(?:did not|didn['’]t)\\s+(?:make|record)\\s+(?:any\\s+)?decisions?\\b",
+  "empty_reason": "The writer did not return a write-up.",
+  "length_reason": "The write-up exceeds the length limit.",
+  "copied_reason": "The write-up repeats the wording of a test.",
+  "language_reason": "The write-up contains grading or label language.",
+  "decision_reason": "The write-up does not record a decision."
+}

@@ -11,7 +11,7 @@ from anvil.rlgym import integrations
 from anvil.rlgym.common import GymError, require, system_scope
 from anvil.rlgym.judge import calibration as cal
 from anvil.rlgym.judge import calibration_set as sets
-from anvil.rlgym.judge import link
+from anvil.rlgym.judge import link, writer_contract
 from anvil.rlgym.judge.families import JUDGE_FAMILIES, LABEL
 from anvil.rlgym.judge.providers import configured_judges, writer_for
 from anvil.rlgym.plugins.contract import jcs_sha256
@@ -120,7 +120,7 @@ def _export(c, workspace_id, project_id, export_id):
 
 def status_of(c, workspace_id, version):
     """One line for the readiness work list."""
-    approved = c.execute("SELECT 1 FROM catalog.judge_approvals WHERE judge_version_id=%s", (version["id"],)).fetchone()
+    approved = cal.active_approval(c, workspace_id, version["id"])
     if approved:
         return "Ready", None
     state = cal.calibration_state(c, workspace_id, version)
@@ -330,9 +330,13 @@ def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers, c
                     continue
                 with c.transaction():
                     version = sets.ensure_version(c, job["workspace_id"], document, job["actor_name"])
-                    if not all(sets.latest_set(c, job["workspace_id"], version["id"], f) for f in JUDGE_FAMILIES):
+                    cal.lock_version(c, version["id"])
+                    if any(sets.needs_writing(sets.latest_set(c, job["workspace_id"], version["id"], f))
+                           for f in JUDGE_FAMILIES):
                         source = cases if cases is not None else bank_cases(
                             c, job["workspace_id"], job["project_id"], job.get("dataset_version_id"))
+                        decisions = writer_contract.records_decisions(step, document["points"])
+                        source = [{**case, "step": step["name"], "records_decisions": decisions} for case in source]
                         slug = c.execute("SELECT slug FROM admin.workspaces WHERE id=%s", (job["workspace_id"],)).fetchone()
                         made = make_writers(job["export_id"], slug["slug"] if slug else None)
                         for set_row in sets.make_sets(c, job["workspace_id"], version, source, made):
@@ -364,10 +368,8 @@ def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers, c
 def judges_view(ctx):
     """The LLM judges page: one row per judge version, newest first, with its calibration and approval state."""
     rows = ctx.c.execute(
-        """SELECT v.*, p.name AS project_name, a.actor_name AS approved_by, a.created_at AS approved_at
+        """SELECT v.*, p.name AS project_name
            FROM catalog.judge_versions v JOIN projects.projects p ON p.workspace_id=v.workspace_id AND p.project_id=v.project_id
-           LEFT JOIN LATERAL (SELECT actor_name, created_at FROM catalog.judge_approvals
-               WHERE judge_version_id=v.id ORDER BY revision DESC LIMIT 1) a ON true
            WHERE v.workspace_id=%s ORDER BY v.created_at DESC""",
         (ctx.ws,),
     ).fetchall()
@@ -377,10 +379,11 @@ def judges_view(ctx):
 def _summary(c, ws, v):
     state = cal.calibration_state(c, ws, v)
     status, gap = status_of(c, ws, v)
+    approved = cal.active_approval(c, ws, v["id"])
     return {
         "id": str(v["id"]), "name": v["document"]["name"], "project_id": v["project_id"], "project_name": v["project_name"],
         "step": v["step"], "version": v["version"], "status": status, "gap": gap,
-        "approved_by": v["approved_by"], "approved_at": v["approved_at"],
+        "approved_by": approved["actor_name"] if approved else None, "approved_at": approved["created_at"] if approved else None,
         "calibration": {
             f: ({p: r["rate"] for p, r in s["calibration"]["receipt"]["points"].items()} if s["calibration"] else None)
             for f, s in state.items()
@@ -391,16 +394,14 @@ def _summary(c, ws, v):
 def judge_view(ctx, version_id):
     """One judge version in full: card, setup (pinned prompt and models), sets, batches, calibrations, approval."""
     v = ctx.c.execute(
-        """SELECT v.*, p.name AS project_name, a.actor_name AS approved_by, a.created_at AS approved_at
+        """SELECT v.*, p.name AS project_name
            FROM catalog.judge_versions v JOIN projects.projects p ON p.workspace_id=v.workspace_id AND p.project_id=v.project_id
-           LEFT JOIN LATERAL (SELECT actor_name, created_at FROM catalog.judge_approvals
-               WHERE judge_version_id=v.id ORDER BY revision DESC LIMIT 1) a ON true
            WHERE v.workspace_id=%s AND v.id=%s""",
         (ctx.ws, version_id),
     ).fetchone()
     require(v, "NOT_FOUND", "Judge version not found")
     state = cal.calibration_state(ctx.c, ctx.ws, v, pinned=False)
-    approval = cal.latest_approval(ctx.c, v["id"])
+    approval = cal.active_approval(ctx.c, ctx.ws, v["id"])
     labels_changed = False
     can_approve = True
     sets_out = {}
@@ -437,15 +438,29 @@ def judge_view(ctx, version_id):
             "tuning": sum(1 for i in doc["items"] if i["split"] == "tuning"),
             "exam": sum(1 for i in doc["items"] if i["split"] == "exam"),
             "differ": differ,
+            "replaces": sets.first_set_version(s["set"]) - 1 or None,
+            "dropped": [row["reason"] for row in (doc.get("writing") or {}).get("dropped", [])],
             "batches": batches,
         }
+    history = ctx.c.execute(
+        """SELECT cal.id,s.judge_family AS family,s.set_version AS version,cal.created_at,cal.passed,
+                  cal.receipt->'points' AS points
+           FROM catalog.judge_sets s
+           JOIN catalog.judge_calibrations cal ON cal.set_id=s.id AND cal.workspace_id=s.workspace_id
+           WHERE s.workspace_id=%s AND s.judge_version_id=%s
+           ORDER BY s.set_version DESC,cal.created_at DESC""",
+        (ctx.ws, v["id"]),
+    ).fetchall() if any(s and s["replaces"] for s in sets_out.values()) else []
+    history = [row for row in history if sets_out.get(row["family"])
+               and row["version"] <= (sets_out[row["family"]]["replaces"] or 0)]
     status, gap = status_of(ctx.c, ctx.ws, v)
     return {
         "id": str(v["id"]), "version": v["version"], "sha256": v["sha256"], "project_id": v["project_id"],
         "project_name": v["project_name"], "document": v["document"], "status": status, "gap": gap,
-        "approved_by": v["approved_by"], "approved_at": v["approved_at"],
+        "approved_by": approval["actor_name"] if approval else None, "approved_at": approval["created_at"] if approval else None,
         "labels_changed_after_approval": labels_changed,
         "can_approve": can_approve and (not approval or labels_changed),
         "sets": sets_out,
+        "superseded_calibrations": history,
         "calibrations": {f: (s["calibration"]["receipt"] if s["calibration"] else None) for f, s in state.items()},
     }
