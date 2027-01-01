@@ -180,6 +180,7 @@ def _interpret(ctx, project, description, kinds, intake, state, client):
 
 def find(ctx, project, body, *, client=None, run_zen=None):
     """Find in the bank: pick the applications the description asks for and run the dataset-ready test on them."""
+    from anvil.rlgym.projects import service as projects
     from anvil.rlgym.zen_grading import checks
     from anvil.rlgym.zen_grading import service as zen
 
@@ -230,6 +231,7 @@ def find(ctx, project, body, *, client=None, run_zen=None):
     cases = [{"case_id": row["case_id"], "case_kind": row["case_kind"],
               "facts": {fact: expected.get(row["case_id"], {}).get("facts", {}).get(fact) for fact in shown}}
              for row in sorted(selected, key=lambda row: (row["case_kind"], row["case_id"]))]
+    projects.refresh_state(ctx.c, ctx.ws, project)
     return {
         "valid": not missing,
         "missing": missing,

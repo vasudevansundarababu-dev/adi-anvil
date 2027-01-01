@@ -8,6 +8,7 @@ from anvil.rlgym.catalog import datasets, eval_readiness, retirement
 from anvil.rlgym.common import Actor, GymError
 from anvil.rlgym.judge import readiness as judge
 from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.projects import service as projects
 from anvil.rlgym.suites import dataset_safety, dataset_suite
 from anvil.rlgym.zen_grading import answers, readiness
 from anvil.rlgym.zen_grading import service as zen
@@ -116,9 +117,12 @@ def test_create_persists_the_given_suite_name(monkeypatch, correction):
     monkeypatch.setattr(dataset_suite, "_parts", lambda *_: {k: {"ready": True, "pin": v} for k, v in pins.items()})
     monkeypatch.setattr(dataset_suite, "audit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(dataset_suite, "emit", lambda *_: None)
+    refresh = Mock()
+    monkeypatch.setattr(projects, "refresh_state", refresh)
 
     dataset_suite.create(ctx, "project", "dataset", previous_document=pins if correction else None,
                          name="  Weekly review  ")
+    refresh.assert_called_once_with(ctx.c, ctx.ws, "project")
 
     inserts = {sql.split("(")[0].rstrip(): args for sql, args in
                (call.args for call in ctx.c.execute.call_args_list) if sql.startswith("INSERT INTO suites.suite")}

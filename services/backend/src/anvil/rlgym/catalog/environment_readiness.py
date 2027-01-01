@@ -69,8 +69,8 @@ def _projects(ctx, project_id=None):
     ).fetchall()
 
 
-def _ready(ctx, choices):
-    return ctx.c.execute(
+def _ready(c, choices):
+    return c.execute(
         """SELECT e.id, r.issued_at FROM catalog.environment_versions e
            JOIN LATERAL (SELECT issued_at,result FROM catalog.qualification_receipts
              WHERE subject_kind='environment_version' AND subject_id=e.id ORDER BY issued_at DESC LIMIT 1) r
@@ -105,18 +105,22 @@ def _makeable(choices, ready):
 
 def dataset_environment(ctx, release, *, allow_registered=False, mirrored_only=False):
     """The qualified fitted version used by Data Studio and the suite."""
-    choices, missing = _options(ctx.c, release, mirrored_only=True) if mirrored_only else _options(ctx.c, release)
-    ready = _ready(ctx, choices)
+    return fitted_environment(ctx.c, release, allow_registered=allow_registered, mirrored_only=mirrored_only)
+
+
+def fitted_environment(c, release, *, allow_registered=False, mirrored_only=False):
+    choices, missing = _options(c, release, mirrored_only=True) if mirrored_only else _options(c, release)
+    ready = _ready(c, choices)
     ids = [row["id"] for row in ready]
     if not ids and allow_registered:
-        row = ctx.c.execute(
+        row = c.execute(
             """SELECT * FROM catalog.environment_versions
                WHERE id=ANY(%s) AND registry=%s AND schema_version=%s AND state='registered'
                  AND channel IS DISTINCT FROM 'test' ORDER BY version DESC,id LIMIT 1""",
             ([item["id"] for item in choices], registry.registry_id(), registry.PROBE_SPEC),
         ).fetchone()
         return row, missing
-    return ctx.c.execute(
+    return c.execute(
         """SELECT * FROM catalog.environment_versions
            WHERE id=ANY(%s) ORDER BY version DESC,id LIMIT 1""",
         (ids,),
@@ -130,7 +134,7 @@ def authoring_status(ctx, authoring_id, release_id):
     from anvil.rlgym.zen_grading import service as zen
 
     choices, _ = _options(ctx.c, release_id, historical=True)
-    ready_ids = {row["id"] for row in _ready(ctx, choices)}
+    ready_ids = {row["id"] for row in _ready(ctx.c, choices)}
     project = gym_project_id(authoring_id)
     job = ctx.c.execute(
         """SELECT recent.receipt, EXISTS (
@@ -185,7 +189,7 @@ def list_projects(ctx):
         ).fetchall()
         mirrored = {row["id"] for row in registered}
         choices = [{**item, "registry_received": item["id"] in mirrored} for item in choices]
-        ready = _ready(ctx, choices)
+        ready = _ready(ctx.c, choices)
         job = ctx.c.execute(
             """SELECT id, version_id, actor_name, state, progress, created_at, updated_at
                FROM catalog.environment_readiness_jobs
@@ -227,7 +231,7 @@ def enqueue(ctx, project_id, version_id):
         if requests
         else "Choose a fully covered fitted environment",
     )
-    ready = _ready(ctx, choices)
+    ready = _ready(ctx.c, choices)
     require(
         version_id in _makeable(choices, ready),
         "CONFLICT",

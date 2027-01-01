@@ -364,8 +364,7 @@ def pull(ctx, project_id, command, document, *, delivery=False):
            ON CONFLICT (workspace_id,project_id) DO UPDATE SET
              name=EXCLUDED.name,template_version=EXCLUDED.template_version,spec_sha256=EXCLUDED.spec_sha256,
              forge_template_id=EXCLUDED.forge_template_id,forge_version=EXCLUDED.forge_version,
-             config=projects.projects.config || (EXCLUDED.config - 'v4_first_opened_at'),
-             state=EXCLUDED.state,state_reason=EXCLUDED.state_reason""",
+             config=projects.projects.config || (EXCLUDED.config - 'v4_first_opened_at')""",
         (
             ws,
             project_id,
@@ -376,7 +375,7 @@ def pull(ctx, project_id, command, document, *, delivery=False):
             str(template.template_id),
             template.version,
             Jsonb({"v4_arrival": pin, "v4_first_opened_at": None}),
-            "Approved export received. Suite checks are pending.",
+            "Make the rules ready for a run.",
         ),
     )
     changes = []
@@ -410,7 +409,10 @@ def pull(ctx, project_id, command, document, *, delivery=False):
         (ws, project_id, command.export_sha256, Jsonb(document), Jsonb(publication)),
     )
     from anvil.rlgym.common import emit
+    from anvil.rlgym.projects import service
 
+    if not delivery:  # The arrival worker refreshes after it installs the incoming library.
+        service.refresh_state(c, ws, project_id)
     emit(c, ws, "project.v4_arrived", command.export_sha256, {"project_id": project_id})
     return result
 

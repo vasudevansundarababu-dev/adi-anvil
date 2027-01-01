@@ -1052,6 +1052,59 @@ def compiled_project_state(c, ws, project):
     return ("running" if project["state"] == "running" else "ready"), None
 
 
+def v4_readiness(c, ws, project):
+    """Resolve readiness from the same checks used by the Rules, Data and Suite pages."""
+    from anvil.rlgym.catalog import environment_readiness, retirement
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.zen_grading import readiness
+    from anvil.rlgym.zen_grading import service as zen
+
+    pid = project["project_id"]
+    arrival = project["config"]["v4_arrival"]
+    state = zen._state(c, ws, pid)
+    if readiness.rule_blockers(c, ws, pid, state):
+        return "blocked", "Make the rules ready for a run."
+    release = arrival["template"]["release_id"]
+    datasets = c.execute(
+        """SELECT id,sha256,document FROM catalog.dataset_versions
+           WHERE workspace_id=%s AND project_id=%s AND document->'bank'->>'release_id'=%s
+           ORDER BY version DESC""",
+        (ws, pid, release),
+    ).fetchall()
+    for row in datasets:
+        if jcs_sha256(row["document"]) != row["sha256"]:
+            continue
+        try:
+            if readiness.dataset_part(c, ws, pid, row, state, arrival)["ready"]:
+                break
+        except GymError as error:
+            if error.code != "HASH_MISMATCH":
+                raise
+    else:
+        return "blocked", "Make a data set ready for a run."
+    try:
+        retirement.require_release(c, release)
+        environment, _ = environment_readiness.fitted_environment(c, release)
+    except GymError as error:
+        return "blocked", error.message
+    if environment is None:
+        return "blocked", "Qualify an environment for the project."
+    return "ready", None
+
+
+def v4_project_state(c, ws, project):
+    """Read active runs from their source so terminal runs immediately release the badge."""
+    if project["state"] == "archived":
+        return "archived", project["state_reason"]
+    if c.execute(
+        """SELECT 1 FROM results.v4_runs WHERE workspace_id=%s AND project_id=%s
+           AND state IN ('queued','running') LIMIT 1""",
+        (ws, project["project_id"]),
+    ).fetchone():
+        return "running", None
+    return v4_readiness(c, ws, project)
+
+
 def refresh_state(c, ws, pid):
     project = c.execute(
         "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR NO KEY UPDATE",
@@ -1059,12 +1112,18 @@ def refresh_state(c, ws, pid):
     ).fetchone()
     if project["state"] == "archived":
         return "archived"
-    if (project.get("config") or {}).get("bundle_sha256"):
-        state, reason = compiled_project_state(c, ws, project)
-        c.execute(
-            "UPDATE projects.projects SET state=%s, state_reason=%s WHERE workspace_id=%s AND project_id=%s",
-            (state, reason, ws, pid),
+    binding = project.get("config") or {}
+    if binding.get("v4_arrival") or binding.get("bundle_sha256"):
+        # Store V4 readiness. The project view reads the run lifecycle from results.v4_runs.
+        state, reason = (
+            v4_readiness(c, ws, project) if binding.get("v4_arrival")
+            else compiled_project_state(c, ws, project)
         )
+        if (state, reason) != (project["state"], project.get("state_reason")):
+            c.execute(
+                "UPDATE projects.projects SET state=%s, state_reason=%s WHERE workspace_id=%s AND project_id=%s",
+                (state, reason, ws, pid),
+            )
         return state
     activation = c.execute(
         "SELECT state FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
@@ -2087,13 +2146,14 @@ def suggested_actions(c, ws, project):
             }
         )
     if project["state"] == "ready":
+        arrived = bool((project.get("config") or {}).get("v4_arrival"))
         actions.append(
             {
                 "rule": 5,
                 "label": "Run benchmark",
                 "kind": "ok",
-                "reason": "Never run (Runs arrive with work package 2.7)",
-                "link": f"/gym/runs/new?project={pid}",
+                "reason": "" if arrived else "Never run (Runs arrive with work package 2.7)",
+                "link": f"/gym/projects/{pid}/run" if arrived else f"/gym/runs/new?project={pid}",
             }
         )
     actions.append(
@@ -2128,12 +2188,12 @@ def project_summary(c, ws, project):
     ).fetchone()["n"]
     binding = project.get("config") or {}
     arrival = binding.get("v4_arrival")
-    archived = project["state"] == "archived" or not arrival or not c.execute(
-        "SELECT 1 FROM catalog.zen_plans WHERE workspace_id=%s AND project_id=%s LIMIT 1",
-        (ws, project["project_id"]),
-    ).fetchone()
+    archived = project["state"] == "archived" or not arrival
     compiled = None
-    if binding.get("bundle_sha256"):
+    if arrival:
+        state, reason = v4_project_state(c, ws, project)
+        project = {**project, "state": state, "state_reason": reason}
+    elif binding.get("bundle_sha256"):
         compiled = c.execute(
             """SELECT envelope->'template'->>'key' AS template_key, receipt->>'state' AS activation_state
                FROM catalog.compiled_bundles WHERE workspace_id=%s AND template_id=%s AND version=%s
@@ -2180,7 +2240,7 @@ def list_projects(c, ws, q=None, state=None):
         sql += " AND (name ILIKE %s OR project_id ILIKE %s)"
         params += [f"%{q}%", f"%{q}%"]
     if state and state != "archived":
-        sql += " AND (state=%s OR config ? 'bundle_sha256')"
+        sql += " AND (state=%s OR config ? 'bundle_sha256' OR config ? 'v4_arrival')"
         params.append(state)
     summaries = [
         project_summary(c, ws, p) for p in c.execute(sql + " ORDER BY name", params).fetchall()

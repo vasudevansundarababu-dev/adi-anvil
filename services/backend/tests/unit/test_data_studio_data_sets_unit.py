@@ -2,11 +2,13 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from anvil.rlgym.catalog import data_sets, datasets
 from anvil.rlgym.common import GymError
+from anvil.rlgym.projects import service as projects
 from anvil.rlgym.zen_grading import answers
 from anvil.rlgym.zen_grading import service as zen
 
@@ -54,6 +56,9 @@ def bank(monkeypatch, rows, facts, unsolvable=(), coverage_rules=("R-1",), resul
 
     monkeypatch.setattr(zen, "check_case_mix", check)
     monkeypatch.setattr(zen, "zen_runner", lambda: None)
+    refresh = Mock()
+    monkeypatch.setattr(projects, "refresh_state", refresh)
+    return refresh
 
 
 WORDS = {"name": "Custodial online", "reason": "Check the online path", "description": "custodial applications online"}
@@ -62,10 +67,11 @@ WORDS = {"name": "Custodial online", "reason": "Check the online path", "descrip
 def test_find_picks_matching_solvable_applications_and_is_valid(monkeypatch):
     rows = [(f"C{n}", "custodial") for n in range(14)] + [("I1", "individual")]
     facts = {f"C{n}": {"channel": "online" if n < 13 else "mail"} for n in range(14)} | {"I1": {"channel": "online"}}
-    bank(monkeypatch, rows, facts, unsolvable={"C12"})
+    refresh = bank(monkeypatch, rows, facts, unsolvable={"C12"})
     client = Client({"case_kinds": ["custodial"], "count": None, "facts": [{"fact": "channel", "value": "online",
                                                                            "quote": "online"}]})
     out = data_sets.find(ctx(), "p", WORDS, client=client)
+    refresh.assert_called_once_with(None, "w1", "p")
     assert out["valid"] and not out["missing"]
     assert sorted(out["case_ids"]) == sorted(f"C{n}" for n in range(12))
     assert out["bank"] == {"revision": 3, "applications": 15, "candidates": 14, "matching": 13, "proven_solvable": 12}

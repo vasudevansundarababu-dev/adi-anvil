@@ -23,6 +23,7 @@ import { PageHelp } from './help';
 import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
 import { DataStudio } from './DataStudio';
 import { RunArea } from './RunArea';
+import { usePolling } from './SuiteRuns';
 import { DatasetTrustSafety } from './DatasetTrustSafety';
 import { LibraryGrading } from './LibraryGrading';
 import { TaskDiagram } from './TaskDiagram';
@@ -290,6 +291,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
   const path = `${wsBase(ws)}/projects/${id}`;
   // useData fetches on mount, after navigation. A prefetched route does not count as opened.
   const project = useData<any>(`${path}?opened=true`);
+  usePolling(Boolean(project.data?.v4_arrival && project.data.state === 'running'), project.reload);
   const [lifecycleError, setLifecycleError] = useState('');
   const [savingLifecycle, setSavingLifecycle] = useState(false);
   const base = `/gym/projects/${id}`;
@@ -325,7 +327,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
         if (current === 'tasks' && rest[0] && !archived)
           return <TaskDetail project={id} taskId={rest[0]} />;
         const inactive = p.state === 'revoked' || p.state === 'blocked';
-        // D-90: an arrived V4 project is 'blocked' only while its suite checks are pending; its tasks stay readable.
+        // D-90: arrived V4 tasks stay readable while project readiness is blocked.
         const tasksReadable = !inactive || (Boolean(p.config?.v4_arrival) && p.state === 'blocked');
         return (
           <div className="work wide">
@@ -398,9 +400,10 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                   ]} />
                 {current === 'tasks' ? (tasksReadable ? <TasksTab project={id} /> : null)
                   : current === 'exports' ? <ExportsTab project={id} />
-                    : current === 'data' ? <DataStudio key={id} project={id} view={rest[0] ?? ''} />
-                      : current === 'run' ? <RunArea key={id} project={id} view={rest[0] ?? ''} rest={rest.slice(1)} />
-                      : <LibraryGrading project={id} view="rules" />}
+                    : current === 'data' ? <DataStudio key={id} project={id} view={rest[0] ?? ''} onReadinessChange={project.reload} />
+                      : current === 'run' ? <RunArea key={id} project={id} view={rest[0] ?? ''} rest={rest.slice(1)}
+                        onReadinessChange={project.reload} />
+                      : <LibraryGrading project={id} view="rules" onReadinessChange={project.reload} />}
               </>}
             </main>
           </div>

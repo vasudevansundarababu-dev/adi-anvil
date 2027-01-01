@@ -142,6 +142,7 @@ def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None
         "Approve the Trust & Safety prompts before saving the suite.",
     )
     from anvil.rlgym.catalog import retirement
+    from anvil.rlgym.projects import service as projects
 
     release, _ = datasets.project_scope(ctx, project)
     retirement.require_release(ctx.c, release)
@@ -176,6 +177,7 @@ def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None
         (ctx.ws, project, dataset_id),
     ).fetchone()
     if previous and previous["suite_sha256"] == digest:
+        projects.refresh_state(ctx.c, ctx.ws, project)
         return previous
     name = name.strip() if name else project_row["name"]
     ctx.c.execute(
@@ -210,4 +212,5 @@ def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None
     ).fetchone()
     audit(ctx.c, ctx.ws, ctx.actor, "suite.created", str(identity), details={"project_id": project})
     emit(ctx.c, ctx.ws, "suite.dataset_saved", str(identity), {"project_id": project})
+    projects.refresh_state(ctx.c, ctx.ws, project)
     return saved

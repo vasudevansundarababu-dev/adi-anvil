@@ -682,6 +682,10 @@ def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arri
         intake = c.execute("SELECT * FROM catalog.zen_export_intakes WHERE workspace_id=%s AND project_id=%s",
                            (workspace["id"], pid)).fetchone()
         state = zen._state(c, workspace["id"], pid)
+        row = c.execute(
+            "SELECT state,state_reason FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
+            (workspace["id"], pid),
+        ).fetchone()
         event = c.execute("""SELECT actor, actor_kind FROM admin.audit_events
                              WHERE workspace_id=%s AND action='zen_export.take'""", (workspace["id"],)).fetchone()
     result = intake["result"]
@@ -690,6 +694,7 @@ def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arri
     assert result["fact_map"]["saved"] and result["sort"]["made"] and result["sort"]["passed"]
     assert all("finding" not in step for step in state["plan"]["plan"]["steps"])
     assert state["approvals"]["plan"]["actor_name"] == "Fixture PM"
+    assert row == {"state": "blocked", "state_reason": "Make a data set ready for a run."}
     if already_received:
         assert state["plan"]["id"] == before["plan"]["id"]
     assert state["fact_map"]["actor_name"] == "Fixture PM" and state["library"]["actor_name"] == "Fixture PM"
