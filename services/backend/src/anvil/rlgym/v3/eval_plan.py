@@ -4,11 +4,12 @@ import json
 import re
 import subprocess
 
-from anvil.rlgym.plugins import runner
+from anvil.rlgym.plugins import offline_session, runner
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import pddl_lite
 
 LOCAL_VAL_IMAGE = "rlgym-local/val:1"
+VAL_ENTRYPOINT = "/usr/local/bin/validate-plan"
 
 
 class PlanVerificationError(ValueError):
@@ -70,27 +71,32 @@ def pddl_documents(domain, facts, steps):
     }
 
 
-def val_validate(image, documents, invoke=subprocess.run):
+def val_validate(image, documents, invoke=None):
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise PlanVerificationError("A pinned local VAL image is required.")
     manifest = {
         "id": "val",
         "version": "1",
         "image": image,
-        "entrypoint": ["/usr/local/bin/validate-plan"],
+        "entrypoint": [VAL_ENTRYPOINT],
     }
     try:
-        completed = invoke(
-            ["docker", *runner.docker_args(manifest)],
-            input=json.dumps(documents).encode(),
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
-        verdict = json.loads(completed.stdout)
+        payload = json.dumps(documents).encode()
+        if invoke is None and offline_session.active():
+            code, stdout, _ = offline_session.run(manifest, payload, 30, timeout_grace=0)
+        else:
+            completed = (invoke or subprocess.run)(
+                ["docker", *runner.docker_args(manifest)],
+                input=payload,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            code, stdout = completed.returncode, completed.stdout
+        verdict = json.loads(stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         raise PlanVerificationError("VAL did not return a verdict.") from None
-    if completed.returncode or type(verdict) is not bool:
+    if code or type(verdict) is not bool:
         raise PlanVerificationError("VAL did not return a verdict.")
     return verdict
 

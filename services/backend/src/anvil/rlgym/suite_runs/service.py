@@ -716,6 +716,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
     """Play and grade every queued episode of one run, then mark it graded. `gateway` (tests: a fake transport) is
     used only by a live run."""
     from anvil.rlgym.catalog import dataset_proof
+    from anvil.rlgym.plugins import offline_session
 
     ws = run["workspace_id"]
     pins, judge = run["pins"], run["judge"]
@@ -748,7 +749,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
             (Jsonb({"done": 0, "total": total, "stage": "Preparing the first episode"}), run["id"]),
         )
     try:
-        with system_scope(ws) as c, bridge_factory(c, pins["environment"]["id"]) as bridge:
+        with offline_session.session(), system_scope(ws) as c, bridge_factory(c, pins["environment"]["id"]) as bridge:
             spec, _ = _spec_keys(c, pins["environment"]["id"])
             judge_fn = _judge_fn(c, ws, run, judge, clients, configured)
             graded_with = _graded_with(run, pins, judge)

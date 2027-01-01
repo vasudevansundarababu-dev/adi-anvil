@@ -4,7 +4,7 @@ import json
 import subprocess
 
 from anvil.rlgym.common import GymError, require
-from anvil.rlgym.plugins import runner
+from anvil.rlgym.plugins import offline_session, runner
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.v3.dry_run import verifier_images
 
@@ -43,19 +43,21 @@ json.dump({"results": results}, sys.stdout)
 
 
 def engine():
-    return verifier_images({"gorules-zen"})["gorules-zen"]
+    return offline_session.resolve("gorules-zen", lambda: verifier_images({"gorules-zen"})["gorules-zen"])
 
 
 def run(manifest, jdm, inputs, invoke=None, *, trace_node=None):
     require(manifest["image"].startswith("sha256:"), "CONTENT_BLOCKED", "Missing ZEN image pin")
-    command = runner.docker_args({**manifest, "entrypoint": ["python", "-c", RUNNER]})
+    manifest = {**manifest, "entrypoint": ["python", "-c", RUNNER]}
     job = {"jdm": jcs(jdm), "inputs": inputs}
     if trace_node is not None:
         job["trace_node"] = trace_node
     try:
-        code, stdout, _ = (invoke or runner._docker)(
-            command, json.dumps(job).encode(), 30
-        )
+        payload = json.dumps(job).encode()
+        if invoke is None:
+            code, stdout, _ = offline_session.run(manifest, payload, 30)
+        else:
+            code, stdout, _ = invoke(runner.docker_args(manifest), payload, 30)
         response = json.loads(stdout) if code == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         response = None

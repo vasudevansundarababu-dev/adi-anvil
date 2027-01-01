@@ -5,6 +5,7 @@ import select
 import socket
 import subprocess
 from contextlib import contextmanager
+from contextvars import copy_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -194,7 +195,10 @@ def local_callback(service, directory):
         listener.bind(str(path))
         try:
             listener.listen()
-            thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            # The private callback evaluates rules in the same run-scoped offline container.
+            thread = Thread(
+                target=copy_context().run, args=(server.run,), kwargs={"sockets": [listener]}, daemon=True
+            )
             thread.start()
             try:
                 yield path
