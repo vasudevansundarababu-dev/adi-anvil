@@ -534,7 +534,7 @@ def test_safety_episode_reports_pinned_rule_grading_separately(monkeypatch, rule
     monkeypatch.setattr(runs, "case_reference", Mock(side_effect=AssertionError("read a reference decision")))
     monkeypatch.setattr(rules, "grading_observation", lambda *_: observation)
     checks = {"critical_failures": []}
-    monkeypatch.setattr(grading, "library_safety", lambda *_: {"outcome": {}, "checks": checks})
+    monkeypatch.setattr(grading, "library_safety", lambda *_, **__: {"outcome": {}, "checks": checks})
     grader = Mock(return_value={"outcome": {"passed": rule_pass, "score": float(rule_pass)},
                                 "rows": [{"step": "Review", "passed": rule_pass}]})
     monkeypatch.setattr(zen, "run_result", grader)
