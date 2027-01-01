@@ -205,7 +205,28 @@ def test_dataset_evaluates_uniform_cases_and_counts_coverage_separately():
                for rule in report["deciding_rule_coverage"])
     assert all("outcome" not in case_result for case_result in report["solvability"]["cases"])
     assert any(line["total"] for line in report["coverage"])
-    assert all(line["need"].startswith("A case where") for line in report["data_request"])
+    assert any(line["total"] == 0 for line in report["coverage"])
+
+
+@pytest.mark.parametrize("include_coverage", [True, False])
+def test_suite_ready_when_deciding_rules_only_pass(monkeypatch, include_coverage):
+    from anvil.rlgym.zen_grading import checks, service
+
+    expected = {"case-1": {"rules": {"R-1@1": {"status": "satisfied"}}}}
+    receipt = {"scoring_profile": service.scoring_profile_pin()}
+    if include_coverage:
+        receipt["deciding_rule_coverage"] = checks.deciding_rule_coverage(["R-1@1"], expected)
+        assert receipt["deciding_rule_coverage"] == [{"rule": "R-1@1", "passing": 1, "failing_or_missing": 0}]
+    row = {"id": "receipt-1", "plan_id": "plan-1", "fact_map_id": "map-1",
+           "sha256": "a" * 64, "receipt": receipt, "blocked": False}
+    records = {"zen_libraries": {}, "zen_check_receipts": row}
+    monkeypatch.setattr(service, "_latest", lambda c, ws, table, project, *args: records[table])
+    monkeypatch.setattr(service, "_state", lambda *_: {"plan": {"id": "plan-1"}})
+
+    assert service.suite_part(None, "ws", "project", "dataset") == {
+        "ready": True,
+        "pin": {"check_receipt": "receipt-1", "plan_id": "plan-1", "fact_map_id": "map-1", "sha256": "a" * 64},
+    }
 
 
 def test_plan_checks():

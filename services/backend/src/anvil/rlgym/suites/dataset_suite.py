@@ -148,8 +148,7 @@ def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None
     parts = (_parts(ctx, project, dataset_id) if request_pin is None
              else _parts(ctx, project, dataset_id, request_pin=request_pin))
     for name, part in parts.items():
-        gap = next((w.get("gap") for w in part.get("work") or [] if w.get("gap")), None) if name == "constant answer" or correction \
-            else None
+        gap = next((w["gap"] for w in part.get("work") or [] if w.get("gap")), None)
         require(part["ready"], "CONFLICT", f"The {name} part needs to be Ready." + (f" {gap}" if gap else ""))
     if safety_pin and safety_pin.get("cases"):
         from anvil.rlgym.catalog import dataset_proof

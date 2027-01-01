@@ -1,12 +1,13 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from anvil.rlgym.catalog import datasets, registry
+from anvil.rlgym.catalog import datasets, registry, retirement
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import content
-from anvil.rlgym.suites import dataset_suite
+from anvil.rlgym.suites import dataset_safety, dataset_suite
 
 
 def sample():
@@ -45,6 +46,27 @@ def test_req_g03_save_refuses_case_without_customer(monkeypatch):
                 "case_set_name": "Training sample",
             },
         )
+
+
+@pytest.mark.parametrize(("part", "gap"), [
+    ("dataset", "Make a complete set of answers for the current fact map."),
+    ("eval set", "The current Authoring export has not produced an approved eval plan."),
+])
+def test_create_suite_reports_the_unready_parts_gap(monkeypatch, part, gap):
+    connection = Mock()
+    connection.execute.return_value.fetchone.return_value = {"name": "Fixture"}
+    ctx = SimpleNamespace(c=connection, ws="workspace")
+    monkeypatch.setattr(dataset_suite, "require_writable_project", lambda *_: None)
+    monkeypatch.setattr(dataset_safety, "draft", lambda *_: {"enabled": False, "revision": 0})
+    monkeypatch.setattr(datasets, "project_scope", lambda *_: ("release", None))
+    monkeypatch.setattr(retirement, "require_release", lambda *_: None)
+    monkeypatch.setattr(dataset_suite, "_parts", lambda *_: {part: {"ready": False, "work": [{"gap": gap}]}})
+
+    with pytest.raises(GymError) as refused:
+        dataset_suite.create(ctx, "project", "dataset")
+
+    assert refused.value.code == "CONFLICT"
+    assert refused.value.message == f"The {part} part needs to be Ready. {gap}"
 
 
 def test_req_g01_reset_reads_the_suite_bank_snapshot(monkeypatch):

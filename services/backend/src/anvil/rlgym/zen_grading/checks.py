@@ -47,10 +47,3 @@ def deciding_rule_coverage(keys, expected):
                 elif result["status"] in {"not_satisfied", "missing_information"}:
                     counts[key]["failing_or_missing"] += 1
     return list(counts.values())
-
-
-def data_request_lines(lines):
-    """Rows no case reaches, as plain data-request lines."""
-    return [{"rule": line["rule"], "row": line["row"], "status": line["status"],
-             "need": "A case where " + " and ".join(line["when"]) + f" (expected: {line['status']})."}
-            for line in lines if line["total"] == 0]

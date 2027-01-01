@@ -26,7 +26,6 @@ type CheckReceipt = {
     unmapped: string[]; scorable: number };
   deciding_rule_coverage?: { rule: string; passing: number; failing_or_missing: number }[];
   coverage: CoverageLine[]; rule_coverage: { rule: string; kind: string; cases: number; rows_reached: number; rows: number }[];
-  data_request: { rule: string; row: number; need: string }[];
 
 };
 type Status = {
@@ -162,15 +161,13 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
       {s.checks_stale && <Message kind="warning" title={`These results ran on eval plan v${check.plan_version}; the plan is now v${s.plan_version}. Run the checks again before making a suite.`} />}
       <Message kind={check.solvability.scorable === check.solvability.cases.length ? 'information' : 'error'}
         title={`${check.solvability.scorable} of ${check.solvability.cases.length} cases evaluated. Eval plan v${check.plan_version}.`} />
-      <Table title="Deciding rule coverage" emptyText="Run the dataset check to verify coverage."
+      <Table title="Coverage" emptyText="No deciding rule coverage recorded."
         rows={(check.deciding_rule_coverage ?? []).map((r) => ({ id: r.rule, values: {
           rule: r.rule, passing: r.passing, failing: r.failing_or_missing,
-          coverage: r.passing && r.failing_or_missing ? 'Complete' : 'Needs cases',
         } }))}
         columns={[{ id: 'rule', label: 'Rule', searchable: true },
           { id: 'passing', label: 'Passing cases', number: true },
-          { id: 'failing', label: 'Failing or missing cases', number: true },
-          { id: 'coverage', label: 'Coverage' }]}
+          { id: 'failing', label: 'Failing or missing cases', number: true }]}
         draw={(row, column) => column.id === 'rule' ? <RuleNotebookLink rule={row.id} /> : undefined} />
       <Table title="Cases" emptyText="No cases."
         rows={check.solvability.cases.map((c) => ({ id: c.case_id, values: { case_id: c.case_id, kind: c.case_kind ?? '',
