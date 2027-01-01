@@ -147,9 +147,9 @@ def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None
     retirement.require_release(ctx.c, release)
     parts = (_parts(ctx, project, dataset_id) if request_pin is None
              else _parts(ctx, project, dataset_id, request_pin=request_pin))
-    for name, part in parts.items():
+    for part_name, part in parts.items():
         gap = next((w["gap"] for w in part.get("work") or [] if w.get("gap")), None)
-        require(part["ready"], "CONFLICT", f"The {name} part needs to be Ready." + (f" {gap}" if gap else ""))
+        require(part["ready"], "CONFLICT", f"The {part_name} part needs to be Ready." + (f" {gap}" if gap else ""))
     if safety_pin and safety_pin.get("cases"):
         from anvil.rlgym.catalog import dataset_proof
 
@@ -160,9 +160,9 @@ def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None
             )
     document = jsonable_encoder({name: part["pin"] for name, part in parts.items()})
     if previous_document:
-        for name in ("project", "template", "tasks", "environment", "dataset", "scoring profile"):
-            require(document[name] == previous_document.get(name), "CONFLICT",
-                    f"The {name} pin changed since the suite was saved.")
+        for part_name in ("project", "template", "tasks", "environment", "dataset", "scoring profile"):
+            require(document[part_name] == previous_document.get(part_name), "CONFLICT",
+                    f"The {part_name} pin changed since the suite was saved.")
     if correction:
         document["rule correction"] = correction
     if safety_pin:

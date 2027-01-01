@@ -128,13 +128,13 @@ def bank_cases(gym, dataset_version_id=None):
         return readiness.bank_cases(c, gym["ws"], gym["pid"], dataset_version_id)
 
 
-def test_req_d105_environment_route_404s_for_a_v4_version(gym, studio):
-    """The failure K1 hit: with no dataset, the environment's registry is read, and a V4 version has no cases."""
+def test_req_d105_v4_environment_is_never_used_for_calibration_cases(gym, studio):
     seed(gym)
     with pytest.raises(GymError) as raised:
         bank_cases(gym)
-    assert raised.value.message == "Not in the registry"
-    assert studio.paths == [f"/versions/{V4_VERSION}/cases"]
+    assert raised.value.code == "CONFLICT"
+    assert "No usable data set for judge calibration" in raised.value.message
+    assert studio.paths == []
 
 
 def test_req_d105_dataset_cases_come_from_the_bank_with_proven_answers(gym, studio):

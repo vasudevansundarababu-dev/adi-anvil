@@ -167,7 +167,7 @@ def run_page(ctx, run_id):
 
 def cancel(ctx, run_id):
     """Stop a queued or running run: no new episode starts; finished episodes keep their results. A person's action
-    (RL Admin). Recorded as a failed run whose reason names who cancelled it."""
+    (RL Admin). The progress records who cancelled it."""
     ctx.actor.require_person()
     require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
     run = service._run(ctx.c, ctx.ws, run_id)
@@ -176,13 +176,14 @@ def cancel(ctx, run_id):
 
     from anvil.rlgym.common import audit
 
-    progress = {**(run["progress"] or {}), "stage": "Cancelled", "error": f"Cancelled by {ctx.actor.name}"}
-    ctx.c.execute(
-        "UPDATE results.v4_runs SET state='failed', finished_at=clock_timestamp(), progress=%s WHERE id=%s",
-        (Jsonb(progress), run["id"]),
-    )
+    cancelled = ctx.c.execute(
+        """UPDATE results.v4_runs SET state='cancelled', finished_at=clock_timestamp(), progress=progress || %s
+           WHERE workspace_id=%s AND id=%s AND state IN ('queued','running') RETURNING state,progress""",
+        (Jsonb({"stage": "Cancelled", "error": f"Cancelled by {ctx.actor.name}"}), ctx.ws, run["id"]),
+    ).fetchone()
+    require(cancelled, "CONFLICT", "Only a queued or running run can be cancelled")
     audit(ctx.c, ctx.ws, ctx.actor, "suite_run.cancelled", str(run["id"]), details={"project_id": run["project_id"]})
-    return {"id": str(run["id"]), "state": "failed", "progress": progress}
+    return {"id": str(run["id"]), **cancelled}
 
 
 __all__ = ["GymError", "cancel", "run_page"]

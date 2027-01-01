@@ -105,15 +105,31 @@ def test_a_finished_run_cannot_be_cancelled(monkeypatch):
     assert refused.value.code == "CONFLICT"
 
 
-def test_cancel_marks_the_run_failed_with_who_cancelled_it(monkeypatch):
-    monkeypatch.setattr(runs, "_run", lambda c, ws, run_id: {"id": "r1", "state": "running",
-                                                             "progress": {"done": 3, "total": 9}, "project_id": "prj"})
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_cancel_stores_cancelled_and_keeps_progress(state, monkeypatch):
+    progress = {"done": 3, "total": 9, "stage": "Cancelled", "error": "Cancelled by Person"}
+    monkeypatch.setattr(runs, "_run", lambda c, ws, run_id: {"id": "r1", "state": state,
+                                                             "progress": {"done": 1, "total": 9}, "project_id": "prj"})
     audits = []
     monkeypatch.setattr("anvil.rlgym.common.audit", lambda *a, **k: audits.append(a[3]))
-    cursor = _Cursor(None)
+    cursor = _Cursor({"state": "cancelled", "progress": progress})
     out = stats.cancel(_ctx(c=cursor), "r1")
-    assert out["progress"] == {"done": 3, "total": 9, "stage": "Cancelled", "error": "Cancelled by Person"}
-    assert "state='failed'" in cursor.sql[0] and audits == ["suite_run.cancelled"]
+    assert out == {"id": "r1", "state": "cancelled", "progress": progress}
+    assert "state='cancelled'" in cursor.sql[0]
+    assert "progress=progress ||" in cursor.sql[0]
+    assert "AND state IN ('queued','running')" in cursor.sql[0]
+    assert audits == ["suite_run.cancelled"]
+
+
+def test_cancel_does_not_overwrite_a_concurrently_finished_run(monkeypatch):
+    monkeypatch.setattr(runs, "_run", lambda *_: {
+        "id": "r1", "state": "running", "progress": {}, "project_id": "prj",
+    })
+    audits = []
+    monkeypatch.setattr("anvil.rlgym.common.audit", lambda *a, **k: audits.append(a[3]))
+    with pytest.raises(GymError, match="Only a queued or running run"):
+        stats.cancel(_ctx(c=_Cursor(None)), "r1")
+    assert audits == []
 
 
 def test_the_random_sample_is_stable_and_small():

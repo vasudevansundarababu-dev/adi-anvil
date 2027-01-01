@@ -24,7 +24,7 @@ def _sampled(run_id, case_id):
 
 def picks(ctx, run_id):
     run = service._run(ctx.c, ctx.ws, run_id)
-    together = [r for r in _together(ctx.c, ctx.ws, run) if r["state"] in ("graded", "failed")]
+    together = [r for r in _together(ctx.c, ctx.ws, run) if r["state"] in ("graded", "failed", "cancelled")]
     results = defaultdict(list)
     for r in together:
         for g in service.latest_gradings(ctx.c, r["id"]):

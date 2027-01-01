@@ -37,23 +37,57 @@ def require_rules(ctx, project, state=None):
 def prepare_calibration(ctx, project):
     from anvil.rlgym.catalog import eval_readiness
     from anvil.rlgym.judge import readiness as judge
+    from anvil.rlgym.zen_grading import answers
 
-    require_rules(ctx, project)
-    export = eval_readiness._arrived_pin(ctx, project)["export_sha256"]
+    state = require_rules(ctx, project)
+    arrival = eval_readiness._arrived_pin(ctx, project)
+    export = arrival["export_sha256"]
     compiled, entries = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project, export)
     items = zen.judged_items(ctx.c, ctx.ws, project)
+    if not items:
+        return {"work": []}
+    data, proof, eligible = _calibration_dataset(ctx, project, state, arrival)
+    source = {**data["document"], "cases": eligible[:judge.CASES_FOR_WRITING]}
+    cases = [{
+        "case_id": case["case_id"],
+        "facts": case["records"],
+        "right_answer": answers.load(ctx.c, ctx.ws, project, proof["check_receipt"], case["case_id"]),
+    } for case in zen.read_dataset_cases(ctx, project, source)]
     judge.prepare(
         {
             "workspace_id": ctx.ws,
             "project_id": project,
             "export_id": export,
             "actor_name": ctx.actor.name,
+            "dataset_version_id": str(data["id"]),
         },
         items,
         compiled,
         entries,
+        cases=cases,
     )
-    return {"work": items}
+    count = len(data["document"]["cases"])
+    return {"work": items, "dataset": {"version": data["version"], "count": count}}
+
+
+def _calibration_dataset(ctx, project, state, arrival):
+    """Use the newest run-ready project dataset with at least one non-locked case."""
+    rows = ctx.c.execute(
+        """SELECT id,version,sha256,document FROM catalog.dataset_versions
+           WHERE workspace_id=%s AND project_id=%s AND document->'bank'->>'release_id'=%s
+           ORDER BY version DESC""",
+        (ctx.ws, project, arrival["template"]["release_id"]),
+    ).fetchall()
+    for data in rows:
+        if jcs_sha256(data["document"]) != data["sha256"]:
+            continue
+        eligible = [case for case in data["document"]["cases"] if case.get("split") != "locked_test"]
+        if eligible:
+            check = dataset_part(ctx.c, ctx.ws, project, data, state, arrival)
+            if check["ready"]:
+                return data, check["pin"], eligible
+    require(False, "CONFLICT",
+            "No usable data set for judge calibration. Make a project data set ready with at least one case outside the locked test split.")
 
 
 def derived_set(plan_row, intake):
