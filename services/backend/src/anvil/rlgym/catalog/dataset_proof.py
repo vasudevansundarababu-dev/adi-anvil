@@ -1,6 +1,5 @@
 """Derive answers from registered decisions and replay them against qualified tools."""
 
-import time
 from contextlib import ExitStack, contextmanager
 from uuid import uuid4
 
@@ -156,7 +155,7 @@ def reference_environment(environment):
         f"dataset-proof-{uuid4().hex[:16]}", environment, image, content_at_reset=True
     )
     try:
-        bridge = openenv.Bridge(container, recipe["port"], time.monotonic() + 900)
+        bridge = openenv.Bridge(container, recipe["port"])
         try:
             yield bridge
         finally:

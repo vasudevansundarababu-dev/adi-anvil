@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from datetime import date, datetime, timedelta, timezone
 from functools import cached_property
 from http.client import HTTPConnection, HTTPException
@@ -751,7 +752,11 @@ def main():
         bank.catalog  # Validate the normal service catalog before readiness.
     if bank.api:
         bank.api.wait()
-        check_gl(bank.api, config)
+        try:
+            check_gl(bank.api, config)
+        except Exception:
+            print("Bank service startup: GL check failed", file=sys.stderr)
+            raise
     with HTTPServer(("127.0.0.1", int(os.environ.get("BANK_PORT", "8080"))), Handler) as server:
         server.bank = bank
         server.serve_forever()

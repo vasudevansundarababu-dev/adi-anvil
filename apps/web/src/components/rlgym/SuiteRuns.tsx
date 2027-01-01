@@ -75,7 +75,7 @@ export function modelLabel(run: Run) {
 
 export function progressText(run: Run) {
   const p = run.progress ?? {};
-  if (run.state === 'queued') return 'Queued';
+  if (run.state === 'queued') return 'Queued for a run slot';
   if (run.state === 'failed') return `Failed${p.error ? `: ${p.error}` : ''}`;
   if (run.state === 'graded') return 'Graded';
   return p.total ? `${p.stage ?? 'Running'}: ${p.done ?? 0} of ${p.total} episodes` : (p.stage ?? 'Running');
@@ -187,8 +187,7 @@ function StartRuns({ base, initialSuite, started }: { base: string; initialSuite
     try {
       const out = await send<{ runs: { id: string; number: number }[] }>('POST', `${base}/suite-runs/set`,
         { ...body(), confirm: seen.confirm, paid_confirmed: seen.paid ? agreed : false });
-      setDone(`Started ${out.runs.map((r) => `run ${r.number}`).join(', ')}. They play side by side; progress and `
-        + 'running scores update below.');
+      setDone(`Submitted ${out.runs.map((r) => `run ${r.number}`).join(', ')}. Progress and running scores update below.`);
       setSeen(null); setAgreed(false); started();
     } catch (problem) {
       setIssue(problem instanceof Error ? problem.message : 'The run could not be started.');

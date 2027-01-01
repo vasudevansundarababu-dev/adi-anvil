@@ -107,7 +107,8 @@ export function RunPage({ run }: { run: string }) {
           <Table title="Lanes" emptyText="No lane."
             rows={v.lanes.map((lane) => ({ id: lane.run_id, values: { model: lane.model,
               progress: `${lane.done} of ${lane.total}`, now: '—', spend: usd(lane.spend.cost_usd),
-              state: lane.stage === 'Cancelled' ? 'Cancelled' : lane.error ? `${lane.state}: ${lane.error}` : lane.stage ?? lane.state } }))}
+              state: lane.state === 'queued' ? 'Queued for a run slot' : lane.stage === 'Cancelled' ? 'Cancelled'
+                : lane.error ? `${lane.state}: ${lane.error}` : lane.stage ?? lane.state } }))}
             columns={[{ id: 'model', label: 'Model' }, { id: 'progress', label: 'Progress' },
               { id: 'spend', label: 'Spend so far' }, { id: 'state', label: 'State' }]}
             draw={(row, column) => {

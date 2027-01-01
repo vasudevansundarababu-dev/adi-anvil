@@ -734,7 +734,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
     with system_scope(ws) as c:
         c.execute(
             "UPDATE results.v4_runs SET state='running',progress=%s WHERE id=%s AND state IN ('queued','running')",
-            (Jsonb({"done": 0, "total": None, "stage": "Starting"}), run["id"]),
+            (Jsonb({"done": 0, "total": None, "stage": "Preparing the first episode"}), run["id"]),
         )
         queued = c.execute(
             "SELECT * FROM results.v4_episodes WHERE run_id=%s AND state='queued' "
@@ -745,7 +745,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
     with system_scope(ws) as c:
         c.execute(
             "UPDATE results.v4_runs SET progress=%s WHERE id=%s AND state='running'",
-            (Jsonb({"done": 0, "total": total, "stage": "Playing and grading cases"}), run["id"]),
+            (Jsonb({"done": 0, "total": total, "stage": "Preparing the first episode"}), run["id"]),
         )
     try:
         with system_scope(ws) as c, bridge_factory(c, pins["environment"]["id"]) as bridge:
@@ -1011,29 +1011,45 @@ def parallel_runs():
         return 4
 
 
+def _claim_run(workspace, run_id):
+    with system_scope(workspace) as c:
+        return c.execute(
+            """UPDATE results.v4_runs r SET state='running', progress=%s FROM projects.projects p
+               WHERE p.workspace_id=r.workspace_id AND p.project_id=r.project_id
+                 AND r.workspace_id=%s AND r.id=%s AND r.state='queued' AND p.state<>'archived'
+               RETURNING r.*""",
+            (Jsonb({"stage": "Preparing the first episode"}), workspace, run_id),
+        ).fetchone()
+
+
 def tick(bridge_factory=None, clients=None, gateway=None):
-    """Play every queued run, several at once. Called by the RL Gym's background worker. Each run is claimed from
-    'queued' to 'running' first, so a run is never played twice."""
+    """Play queued runs in parallel. Each run is claimed atomically when a worker slot becomes available."""
     with system_scope() as c:
         workspaces = [row["id"] for row in all_workspaces(c)]
-    claimed = []
+    pending = []
     for workspace in workspaces:
         with system_scope(workspace) as c:
-            claimed += c.execute(
-                """UPDATE results.v4_runs r SET state='running' FROM projects.projects p
-                   WHERE p.workspace_id=r.workspace_id AND p.project_id=r.project_id
-                     AND r.workspace_id=%s AND r.state='queued' AND p.state<>'archived'
-                     AND r.pins->'eval_set'->>'source'='library' RETURNING r.*""",
+            pending += c.execute(
+                """SELECT r.id, r.workspace_id, r.created_at FROM results.v4_runs r JOIN projects.projects p
+                     ON p.workspace_id=r.workspace_id AND p.project_id=r.project_id
+                   WHERE r.workspace_id=%s AND r.state='queued' AND p.state<>'archived'
+                     AND r.pins->'eval_set'->>'source'='library'""",
                 (workspace,),
             ).fetchall()
-    claimed.sort(key=lambda run: run["created_at"])
-    if len(claimed) <= 1:
-        for run in claimed:
+    pending.sort(key=lambda run: (run["created_at"], run["id"]))
+
+    def play_when_claimed(item):
+        run = _claim_run(item["workspace_id"], item["id"])
+        if run:
             play_run(run, bridge_factory, clients, gateway)
+
+    if len(pending) <= 1:
+        for item in pending:
+            play_when_claimed(item)
         return
-    with ThreadPoolExecutor(max_workers=min(parallel_runs(), len(claimed)),
+    with ThreadPoolExecutor(max_workers=min(parallel_runs(), len(pending)),
                             thread_name_prefix="suite-run") as pool:
-        for future in [pool.submit(play_run, run, bridge_factory, clients, gateway) for run in claimed]:
+        for future in [pool.submit(play_when_claimed, item) for item in pending]:
             future.result()
 
 

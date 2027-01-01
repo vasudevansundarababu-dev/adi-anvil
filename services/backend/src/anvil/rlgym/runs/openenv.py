@@ -349,7 +349,7 @@ def start_container(
 class Bridge:
     """HTTP to the server inside the container, over one `docker exec -i` JSON-lines bridge."""
 
-    def __init__(self, container, port, deadline, session=None):
+    def __init__(self, container, port, deadline=None, session=None):
         self.session = session or images.EnvSession(
             [images.docker(), "exec", "-i", container, "python", "-u", "-c", BRIDGE, str(port)],
             deadline,

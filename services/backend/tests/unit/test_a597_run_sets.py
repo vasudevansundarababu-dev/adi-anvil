@@ -140,14 +140,19 @@ def test_only_the_rl_admin_checks_or_starts(pinned):
 
 
 def test_queued_runs_are_claimed_once_and_played_side_by_side(monkeypatch):
-    claimed = [{"id": f"run-{i}", "created_at": i} for i in range(3)]
+    pending = {f"run-{i}": {"id": f"run-{i}", "workspace_id": "ws", "created_at": i} for i in range(3)}
     executed = []
+    lock = threading.Lock()
 
     class Conn:
         def execute(self, sql, params=()):
-            executed.append(sql)
-            rows = claimed if "UPDATE results.v4_runs" in sql else [{"id": "ws"}]
-            return SimpleNamespace(fetchall=lambda: rows)
+            with lock:
+                executed.append(sql)
+                if sql.lstrip().startswith("SELECT"):
+                    rows = list(pending.values())
+                    return SimpleNamespace(fetchall=lambda: rows)
+                row = pending.pop(params[-1], None)
+                return SimpleNamespace(fetchone=lambda: row)
 
     @contextmanager
     def scope(_ws=None):
@@ -155,7 +160,8 @@ def test_queued_runs_are_claimed_once_and_played_side_by_side(monkeypatch):
 
     monkeypatch.setattr(runs, "system_scope", scope)
     monkeypatch.setattr(runs, "all_workspaces", lambda c: [{"id": "ws"}])
-    playing, overlap, lock = set(), [], threading.Lock()
+    monkeypatch.setattr(runs, "parallel_runs", lambda: 3)
+    playing, overlap = set(), []
 
     def play(run, *_):
         with lock:
@@ -167,7 +173,9 @@ def test_queued_runs_are_claimed_once_and_played_side_by_side(monkeypatch):
 
     monkeypatch.setattr(runs, "play_run", play)
     runs.tick()
+    runs.tick()
     assert any("state='queued'" in sql and "SET state='running'" in sql for sql in executed)
+    assert len(overlap) == 3  # each run was claimed once
     assert max(overlap) == 3  # all three runs were playing at once
 
 

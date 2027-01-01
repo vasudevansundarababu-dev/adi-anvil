@@ -220,7 +220,7 @@ def instance_alive(container):
 
 
 class EnvSession:
-    """One episode's tool-server process. JSON lines in, JSON lines out, every read bounded by the episode deadline."""
+    """JSON-lines transport with an episode deadline or, for a shared bridge, a deadline per call."""
 
     def __init__(self, argv, deadline, env=None):
         self.deadline = deadline
@@ -237,6 +237,9 @@ class EnvSession:
         return cls([docker(), "exec", "-i", container, "python", SERVER, "session"], deadline)
 
     def request(self, body):
+        if self.deadline is None:
+            # Allow the in-container HTTP client time to return its timeout response over Docker.
+            return self._bridge_request(body, time.monotonic() + body["timeout"] + 5)
         if time.monotonic() > self.deadline:
             raise TimeoutError("episode timeout")
         self.proc.stdin.write((json.dumps(body) + "\n").encode())
@@ -249,6 +252,45 @@ class EnvSession:
         if not line:
             raise RuntimeError("environment_session_closed")
         return json.loads(line)
+
+    def _bridge_request(self, body, deadline):
+        # A large reset can fill the input pipe. Bound both directions, including
+        # a partial output line, by the same deadline.
+        source, sink = self.proc.stdin.fileno(), self.proc.stdout.fileno()
+        os.set_blocking(source, False)
+        pending = memoryview((json.dumps(body) + "\n").encode())
+        reply = bytearray()
+
+        def remaining():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            return left
+
+        try:
+            while pending:
+                _, writable, _ = select.select([], [source], [], remaining())
+                if not writable:
+                    raise TimeoutError
+                try:
+                    pending = pending[os.write(source, pending[:select.PIPE_BUF]):]
+                except BlockingIOError:
+                    continue
+            while not reply.endswith(b"\n"):
+                readable, _, _ = select.select([sink], [], [], remaining())
+                if not readable:
+                    raise TimeoutError
+                chunk = os.read(sink, 65536)
+                if not chunk:
+                    raise RuntimeError("environment_session_closed")
+                reply.extend(chunk)
+        except TimeoutError:
+            # A late reply cannot be paired safely with the next request.
+            self.proc.kill()
+            raise TimeoutError("The environment bridge did not answer within the call timeout") from None
+        except BrokenPipeError:
+            raise RuntimeError("environment_session_closed") from None
+        return json.loads(reply)
 
     def close(self):
         try:

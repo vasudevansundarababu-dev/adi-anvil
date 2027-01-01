@@ -11,7 +11,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from anvil.rlgym.catalog import bank_snapshot, registry
-from anvil.rlgym.common import require
+from anvil.rlgym.common import GymError, require
 from anvil.rlgym.runs import images, openenv
 
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
@@ -25,6 +25,43 @@ _SATELLITES = {
     "reference": ("calendar_day", "country"),
 }
 _DOCUMENT_PREFIXES = ("tenant/content/documents/", "tenant/content/clients/", "tenant/content/savings/")
+_STARTUP_WAIT_S = 600
+_SERVICE_LIMITS = (
+    "--read-only", "--tmpfs", "/tmp:size=16m", "--cap-drop", "ALL", "--security-opt",
+    "no-new-privileges", "--memory", "512m", "--cpus", "1", "--pids-limit", "64",
+)
+# The same authenticated API call that the pinned bank service uses to detect Fineract.
+# Only the exit status leaves the private network; neither the response nor credentials are logged.
+_FINERACT_PROBE = """
+import json
+import sys
+import time
+from urllib.error import HTTPError, URLError
+from fineract import Fineract
+
+with open("/run/bank/session.json") as source:
+    config = json.load(source)
+api = Fineract(config["fineract_url"], config["tenant"], config["username"], config["password"])
+deadline = time.monotonic() + int(sys.argv[1])
+while time.monotonic() < deadline:
+    try:
+        api.get("/offices")
+        raise SystemExit(0)
+    except HTTPError as error:
+        if error.code in (401, 403):
+            raise SystemExit(2) from None
+    except (URLError, OSError, ValueError):
+        pass
+    time.sleep(1)
+raise SystemExit(3)
+"""
+_GL_FAILURES = {
+    b"Bank service startup: GL check failed",
+    b"ValueError: The snapshot did not pass its source GL check",
+    b"ValueError: The snapshot office is missing from the restored tenant",
+    b"ValueError: The restored journal contained an unknown entry type",
+    b"ValueError: The restored tenant differs from the pinned GL check",
+}
 
 
 def _docker(args, *, source=None, output=None, timeout=120):
@@ -167,7 +204,7 @@ def restore(bank, guard, *, database_only=False):
         ])
         postgrest_url = _start_satellites(database, tenant, network, cleanup)
         yield {
-            "directory": directory, "database": database, "network": network,
+            "directory": directory, "database": database, "network": network, "fineract_container": server,
             "fineract_url": f"http://{server}:8080/fineract-provider/api/v1",
             "postgrest_url": postgrest_url, "tenant": tenant, "manifest": manifest,
         }
@@ -187,6 +224,63 @@ class CheckedBridge:
         result = self.bridge.call(*args, **kwargs)
         self.guard.require_response(result)
         return result
+
+
+def _wait_for_fineract(tenant, name, image, session_mount):
+    """Let slow Fineract start before the pinned service begins its own shorter startup wait."""
+    probe = f"{name}-readiness"
+    with ExitStack() as cleanup:
+        cleanup.callback(_remove, ["rm", "-f", "-v", probe])
+        _docker([
+            "run", "-d", "--pull", "never", "--network", tenant["network"], "--name", probe,
+            *_SERVICE_LIMITS, "--mount", session_mount, "--entrypoint", "python",
+            image, "-c", _FINERACT_PROBE, str(_STARTUP_WAIT_S),
+        ])
+        deadline = time.monotonic() + _STARTUP_WAIT_S
+        while time.monotonic() < deadline:
+            require(images.instance_alive(tenant["fineract_container"]), "CONTENT_BLOCKED",
+                    "Fineract stopped before its API became ready")
+            running, exit_code = _docker([
+                "inspect", "--format", "{{.State.Running}} {{.State.ExitCode}}", probe,
+            ], timeout=15).decode().split()
+            if running == "false":
+                require(exit_code != "2", "CONTENT_BLOCKED", "The isolated Fineract account was refused")
+                if exit_code == "3":
+                    break
+                require(exit_code == "0", "CONTENT_BLOCKED", "The Fineract readiness probe stopped unexpectedly")
+                return
+            time.sleep(1)
+        raise GymError("CONTENT_BLOCKED", "Timed out waiting for the isolated Fineract API to become ready")
+
+
+def _require_starting_service(name, fineract):
+    require(images.instance_alive(fineract), "CONTENT_BLOCKED", "Fineract stopped during bank service startup")
+    if images.instance_alive(name):
+        return
+    # Recognize the check's own failure report, including messages from older pinned images.
+    try:
+        logs = images._run(["logs", "--tail", "60", name], timeout=10)
+    except (GymError, subprocess.TimeoutExpired):
+        pass
+    else:
+        if _GL_FAILURES.intersection(line.strip() for line in (logs.stdout + logs.stderr).splitlines()):
+            raise GymError("CONTENT_BLOCKED", "The fresh-tenant GL check failed")
+    raise GymError("CONTENT_BLOCKED", "The bank service stopped before it reported ready")
+
+
+def _wait_for_service(bridge, path, name, fineract):
+    deadline = time.monotonic() + _STARTUP_WAIT_S
+    while time.monotonic() < deadline:
+        _require_starting_service(name, fineract)
+        try:
+            response = bridge.call("GET", path, timeout=5)
+        except (RuntimeError, TimeoutError) as failure:
+            _require_starting_service(name, fineract)
+            raise GymError("CONTENT_BLOCKED", "The bank service readiness bridge stopped responding") from failure
+        if response.get("status") == 200 and (response.get("body") or {}).get("ready"):
+            return response["body"]
+        time.sleep(0.5)
+    raise GymError("CONTENT_BLOCKED", "Timed out waiting for the bank service to report ready")
 
 
 @contextmanager
@@ -215,32 +309,24 @@ def environment(environment, bank, guard):
         }))
         session.chmod(0o444)
         name = f"rlgym-{tenant['tenant']}-service"
+        session_mount = f"type=bind,src={session},dst=/run/bank/session.json,readonly"
+        _wait_for_fineract(tenant, name, image, session_mount)
         cleanup.callback(_remove, ["rm", "-f", "-v", name])
         _docker([
             "run", "-d", "--pull", "never", "--network", tenant["network"], "--name", name,
-            "--read-only", "--tmpfs", "/tmp:size=16m", "--cap-drop", "ALL", "--security-opt",
-            "no-new-privileges", "--memory", "512m", "--cpus", "1", "--pids-limit", "64",
-            "--mount", f"type=bind,src={session},dst=/run/bank/session.json,readonly",
+            *_SERVICE_LIMITS, "--mount", session_mount,
             "--mount", f"type=bind,src={directory / 'environment'},dst=/run/bank/environment,readonly",
             "-e", f"BANK_PORT={recipe['port']}", image,
         ])
         running = _docker(["inspect", "--format", "{{.Image}}", name]).decode().strip()
         require(running == image, "HASH_MISMATCH", "The running bank service differs from the registered image")
-        bridge = openenv.Bridge(name, recipe["port"], time.monotonic() + 900)
+        bridge = openenv.Bridge(name, recipe["port"])
         cleanup.callback(bridge.close)
         checked = CheckedBridge(bridge, guard)
         checked.rule_container = name if metadata["catalog_version"] == 3 or any(
             operation["operation_id"] == "rule.run" for operation in environment.get("operations", [])
         ) else None
-        deadline = time.monotonic() + 165
-        readiness = None
-        while time.monotonic() < deadline and images.instance_alive(name):
-            response = checked.call("GET", recipe["ready_path"], timeout=5)
-            if response.get("status") == 200 and (response.get("body") or {}).get("ready"):
-                readiness = response["body"]
-                break
-            time.sleep(0.5)
-        require(readiness, "CONTENT_BLOCKED", "The bank service did not pass the fresh-tenant GL check")
+        readiness = _wait_for_service(checked, recipe["ready_path"], name, tenant["fineract_container"])
         require(
             readiness.get("environment_service") == metadata
             and not openenv.admit(environment, recipe, readiness, content_at_reset=True),
