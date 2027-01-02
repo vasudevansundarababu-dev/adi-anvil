@@ -1,4 +1,5 @@
 """Decision #131: a K2 environment reads every rule input through named case-scoped reads, never data.query.
+Decision #142: every catalog-7 read collection has a key, the id field the read names (`record_key`).
 
 Catalog 7 is case-scoped as catalog 6 is. entity_parties.list also gives the entity, the person holding each role,
 their title and the certification; documents.list and document.read the document's name and signing date; party.read
@@ -44,6 +45,9 @@ READ_SCOPE = sorted({
     "compliance.customer_request.client_id", "compliance.customer_request.kind",
     "compliance.customer_request.requested_on", "compliance.customer_request.due_on",
     "compliance.customer_request.status",
+    "public.dt_review_schedule.cure_due", "public.dt_review_schedule.trigger",
+    "public.dt_kyc_profile.dt_kyc_profile_risk_tier_cd_risk_tier",
+    "compliance.screening_run.run_at", "compliance.screening_run.lists", "compliance.screening_run.client_id",
 })
 
 ROLES = {1: "ownership_prong", 2: "control_prong", 3: "authorised_signer"}
@@ -73,6 +77,9 @@ class Tenant:
                  "full_name": "Per Stranger", "person_client_id": NATIVE[STRANGER], "title": "Managing Member",
                  "certified_on": [2026, 12, 1], "certified_by": "Per Signer"},
             ],
+            ("dt_review_schedule", NATIVE[ENTITY]): [
+                {"id": 61, "client_id": NATIVE[ENTITY], "cure_due": [2026, 12, 31], "trigger": "onboarding"},
+            ],
             ("dt_identity_document", NATIVE[ENTITY]): [
                 {"id": "51", "client_id": NATIVE[ENTITY], "document_id": 71, "dated_on": [2019, 3, 4],
                  "signed_on": None},
@@ -80,16 +87,23 @@ class Tenant:
                  "signed_on": [2026, 12, 1]},
             ],
         }
+        self.account = {"id": 900, "externalId": APPLICATION, "clientId": NATIVE[ENTITY],
+                        "status": {"submittedAndPendingApproval": True}, "timeline": {"submittedOnDate": [2026, 12, 1]}}
         self.documents = {71: {"name": "certificate_of_formation", "type": "physical"},
                           72: {"name": "bo_certification", "type": "physical"}}
 
     def external(self, collection, identity):
         if collection == "clients" and identity in self.clients:
             return self.clients[identity]
+        if collection == "savingsaccounts" and identity == APPLICATION:
+            return self.account
         raise AssertionError(f"unexpected lookup {collection}/{identity}")
 
     def get(self, path, **_query):
         parts = path.strip("/").split("/")
+        if parts[2] == "accounts":
+            owned = int(parts[1]) == self.account["clientId"]
+            return {"savingsAccounts": [{"externalId": APPLICATION}] if owned else []}
         if parts[2] == "identifiers":
             return []
         if parts[2] == "addresses":
@@ -109,6 +123,12 @@ SATELLITE = {
     "customer_request": [
         {"request_id": "REQ-1", "client_id": NATIVE[ENTITY], "kind": "missing_document",
          "requested_on": "2026-12-01", "due_on": "2026-12-31", "status": "pending"},
+    ],
+    "screening_run": [
+        {"run_id": "RUN-1", "client_id": NATIVE[ENTITY], "savings_account_id": 900, "lists": ["ofac_sdn"],
+         "run_at": "2026-12-01T10:00:00-08:00"},
+        {"run_id": "RUN-2", "client_id": NATIVE[OWNER], "savings_account_id": 900, "lists": ["ofac_sdn"],
+         "run_at": "2026-12-01T10:00:00-08:00"},
     ],
 }
 
@@ -164,7 +184,8 @@ def collections():
                            "output_schema": tool["output_schema"]})
     # party.read's collection is one the build declares itself (its native query view), keyed by party_id.
     declared = [build.native_collection(next(op for op in operations if op["tool_id"] == "party.read"))[0]]
-    build.record_collections(operations, routes, declared, {"compliance.customer_request": "request_id"})
+    named = {tool["tool_id"]: tool["record_key"] for tool in tools if tool.get("record_key")}
+    build.record_collections(operations, routes, declared, {"compliance.customer_request": "request_id"}, named)
     return declared
 
 
@@ -219,14 +240,19 @@ def completed(call, operation, arguments):
 
 def test_each_named_read_declares_a_key_its_records_carry(service):
     keys = {row["name"]: row["primary_key"] for row in collections()}
-    assert keys == {"party": ["party_id"], "entity": ["client_id"], "entity_parties": ["entity_party_id"], "documents": ["document_id"],
-                    "document": ["document_id"], "customer_request": ["request_id"]}
+    assert keys == {"party": ["party_id"], "entity": ["client_id"], "entity_parties": ["entity_party_id"],
+                    "documents": ["document_id"], "document": ["document_id"], "customer_request": ["request_id"],
+                    "review": ["review_id"], "customer_profile": ["customer_id"],
+                    "screening_runs": ["screening_run_id"]}
     _, _, call = episode(service)
     outputs = {
         "entity_parties": completed(call, "entity_parties.list", {"case_id": CASE}),
         "documents": completed(call, "documents.list", {"party_id": ENTITY}),
         "customer_request": completed(call, "customer_requests.list", {"party_id": ENTITY}),
         "entity": completed(call, "entity.read", {"case_id": CASE}),
+        "review": completed(call, "review.read", {"case_id": CASE}),
+        "customer_profile": completed(call, "customer_profile.read", {"party_id": ENTITY}),
+        "screening_runs": completed(call, "screening_runs.list", {"application_id": APPLICATION}),
     }
     for name, output in outputs.items():
         rows = items(output) or [output]
@@ -312,3 +338,33 @@ def test_a_catalog_that_is_not_case_scoped_keeps_native_client_ids(service):
     bank.catalog_document = {**bank.catalog_document, "project_scoped_reads": False}
     plain = reads.BankReads(bank).project("entity_parties.list", schema, {}, frame)
     assert plain["items"] == [{"person_id": str(NATIVE[OWNER]), "count": 7}]
+
+
+def test_the_keys_named_for_review_profile_and_screening_runs_carry_the_records_own_ids(service):
+    """#142: the key a read names is a field the record already has, served beside the read scope."""
+    _, _, call = episode(service)
+    review = completed(call, "review.read", {"case_id": CASE})
+    assert review["review_id"] == "61" and review["cure_due"] == "2026-12-31"
+    profile = completed(call, "customer_profile.read", {"party_id": ENTITY})
+    assert profile["customer_id"] == ENTITY
+    runs = items(completed(call, "screening_runs.list", {"application_id": APPLICATION}))
+    assert sorted(row["screening_run_id"] for row in runs) == ["RUN-1", "RUN-2"]
+
+
+def test_a_read_without_a_named_key_in_its_catalog_is_keyed_as_before(service):
+    """K1's catalogs name no record_key: their collections keep the keys #109 gave them (the source row's id)."""
+    build, routing = importlib.import_module("build"), importlib.import_module("routing")
+    profile = next(tool for tool in json.loads(CATALOG.read_text())["tools"]
+                   if tool["tool_id"] == "customer_profile.read")
+    operation = {"tool_id": "customer_profile.read", "operation_id": "customer_profile.read", "effect": "read",
+                 "output_schema": profile["output_schema"]}
+    route = {"customer_profile.read": routing.tool_route(profile, {}, {})}
+    without = []
+    build.record_collections([dict(operation)], route, without)
+    assert without == []  # customer_id is m_client.external_id, not the row's id: no key unless the catalog names one
+    named = []
+    build.record_collections([dict(operation)], route, named, None, {"customer_profile.read": "customer_id"})
+    assert [row["primary_key"] for row in named] == [["customer_id"]]
+    unknown = []
+    build.record_collections([dict(operation)], route, unknown, None, {"customer_profile.read": "no_such_field"})
+    assert unknown == []  # a named key the read does not return declares nothing

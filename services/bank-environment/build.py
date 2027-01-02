@@ -115,17 +115,19 @@ def _field_type(schema):
     return kind if kind in {"string", "integer", "number", "boolean", "date", "datetime"} else "json"
 
 
-def record_collections(operations, routes, collections, primary_keys=None):
+def record_collections(operations, routes, collections, primary_keys=None, named_keys=None):
     """Decision #109: give the collection of each bank read its key, so a record can be cited by it. The key is the
     field holding the id column of the table the records are rows of (routing.record_key), the first read's name for it;
-    a later read that names the same column otherwise also serves it under the key's name. A collection the schema
-    already declares keeps its own key; a read with no id field adds nothing."""
+    a later read that names the same column otherwise also serves it under the key's name. A read whose catalog entry
+    names its record key (`record_key`, decision #142) uses that field. A collection the schema already declares keeps
+    its own key; a read with no id field adds nothing."""
     declared = {row["name"] for row in collections}
     found = {}
     for operation in operations:
         route = routes.get(operation["tool_id"])
         name = record_collection(operation["tool_id"], route) if operation["effect"] == "read" else None
-        own = record_key(operation["output_schema"], route, primary_keys) if name else None
+        own = (named_keys or {}).get(operation["tool_id"]) or record_key(operation["output_schema"], route, primary_keys)
+        own = own if name and own in output_properties(operation["output_schema"]) else None
         if own is None or name in declared:
             continue
         entry = found.setdefault(name, {"name": name, "primary_key": [own], "fields": {}})
@@ -208,7 +210,8 @@ def catalog_spec(studio, schema, version=1):
             projections.append(projection)
     # Decision #131: a case-scoped catalog also keys its satellite reads' collections by their primary key.
     primary_keys = bank_primary_keys(studio, catalog) if catalog.get("project_scoped_reads") else None
-    record_collections(operations, routes, collections, primary_keys)
+    named_keys = {tool["tool_id"]: tool["record_key"] for tool in catalog["tools"] if tool.get("record_key")}
+    record_collections(operations, routes, collections, primary_keys, named_keys)
     if query is not None:
         # The scoped form view identifies the owning savings account by its external reference.
         model = json.loads((studio.parents[3] / "simulator/src/adi_simulator/domain_models"
