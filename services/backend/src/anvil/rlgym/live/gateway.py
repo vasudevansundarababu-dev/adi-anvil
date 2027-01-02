@@ -144,9 +144,38 @@ def scrub(text, secrets=()):
     )
 
 
+def retry_after_seconds(value, now=None):
+    """A Retry-After header as seconds (a number, or an HTTP date), or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return max(0.0, float(value.strip()))
+    except ValueError:
+        pass
+    from email.utils import parsedate_to_datetime
+
+    try:
+        when = parsedate_to_datetime(value.strip())
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    import datetime as dt
+
+    now = now or dt.datetime.now(dt.UTC)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt.UTC)
+    return max(0.0, (when - now).total_seconds())
+
+
 def provider_answer(r, secrets=()):
-    """{status, excerpt}: what a provider answered, for the record (scrubbed, at most EXCERPT characters)."""
-    return {"status": r.status_code, "excerpt": scrub(r.text, secrets)[:EXCERPT]}
+    """{status, excerpt}: what a provider answered, for the record (scrubbed, at most EXCERPT characters), with
+    retry_after_s when the provider said how long to wait."""
+    answer = {"status": r.status_code, "excerpt": scrub(r.text, secrets)[:EXCERPT]}
+    asked = retry_after_seconds(r.headers.get("retry-after"))
+    if asked is not None:
+        answer["retry_after_s"] = asked
+    return answer
 
 
 def live_enabled():

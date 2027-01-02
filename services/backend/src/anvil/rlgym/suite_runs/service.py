@@ -6,9 +6,12 @@ RL Gym's live path, behind the live flag, an Admin's live approval and the perso
 cost estimate on the run screen (`live.py`, G1).
 """
 
+import contextvars
 import copy
 import logging
 import os
+import threading
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC
@@ -239,6 +242,7 @@ def start(ctx, project, body, extra=None):
     live_run = live.wants_live(body)
     require(body.get("model") == "mock" or live_run, "CONFLICT", LIVE_REFUSAL)
     attempts = _attempts(body)
+    parallel = _parallel(body)
     if not live_run:
         try:
             agent = MockAgent(body.get("mock") or {"mode": "scripted"})
@@ -283,6 +287,7 @@ def start(ctx, project, body, extra=None):
         if live_run
         else {**agent.record(), "config": agent.config}
     )
+    agent_record = {**agent_record, "parallel": parallel, "concurrency": parallel * PARALLEL_STEP}
     if extra:
         agent_record = {**agent_record, **extra}
     number = ctx.c.execute(
@@ -731,14 +736,250 @@ def _agent_for(run, gateway):
     return live.LiveAgent(line, run["workspace_id"], str(run["id"]), gateway)
 
 
-def play_run(run, bridge_factory=None, clients=None, gateway=None):
-    """Play and grade every queued episode of one run, then mark it graded. `gateway` (tests: a fake transport) is
-    used only by a live run."""
+# Owner, 2 Jan 2027: "in the increments of 5, It will be a parameter in the Run Screen ... If i say 1 means 5, if say 2
+# means 10 threads". The Run screen's "Cases at a time, in fives" field: 1 = 5 cases at a time per model, 2 = 10, ...
+PARALLEL_STEP = 5
+# At most 4 (20 at a time per model). Every case in flight is its own bank instance (about 1.5 GB) and shares the
+# provider's requests a minute with the run's other cases and runs; above 20 a single model would mostly wait.
+MAX_PARALLEL = 4
+MAX_CONCURRENCY = MAX_PARALLEL * PARALLEL_STEP
+DEFAULT_CONCURRENCY = PARALLEL_STEP
+STOP_POLL_S = 5.0  # how often a playing run looks for a cancel, so episodes in flight stop sending model calls
+
+
+def _parallel(body):
+    """A run request's "parallel": cases at a time per model, in fives (1 = 5, 2 = 10). A whole number 1 to
+    MAX_PARALLEL; 1 when not given."""
+    value = (body or {}).get("parallel", 1)
+    require(type(value) is int and 1 <= value <= MAX_PARALLEL, "VALIDATION_FAILED",
+            f"Cases at a time must be a whole number from 1 to {MAX_PARALLEL} (1 means {PARALLEL_STEP} cases at a "
+            f"time per model, {MAX_PARALLEL} means {MAX_CONCURRENCY})")
+    return value
+
+
+def episode_concurrency(run):
+    """How many of one run's episodes play at once: the run's own figure (its "parallel" x 5, stored as
+    "concurrency" when it was started), else, for a run started before the field, ANVIL_RLGYM_EPISODE_CONCURRENCY,
+    else 5. Models started together are separate runs, so each model has its own.
+    Every episode in flight has its own environment instance and clock, database connection, judge clients and
+    ledger entries; the approval's caps are reserved under a row lock on every call, so concurrent episodes can
+    never cross them together. Concurrency never changes how an episode is graded or scored."""
+    own = (run.get("agent") or {}).get("concurrency")
+    if type(own) is int and 1 <= own <= MAX_CONCURRENCY:
+        return own
+    try:
+        return max(1, min(MAX_CONCURRENCY, int(os.environ.get("ANVIL_RLGYM_EPISODE_CONCURRENCY",
+                                                               DEFAULT_CONCURRENCY))))
+    except ValueError:
+        return DEFAULT_CONCURRENCY
+
+
+_instances_lock = threading.Lock()
+_instances = None  # (limit, semaphore) for environment_slot
+
+
+def _environment_limit():
+    try:
+        return max(0, int(os.environ.get("ANVIL_RLGYM_MAX_ENVIRONMENTS", "0")))
+    except ValueError:
+        return 0
+
+
+@contextmanager
+def environment_slot(stop):
+    """Room for one environment instance in this worker process. Each instance is a whole bank (its own tenant), so
+    ANVIL_RLGYM_MAX_ENVIRONMENTS caps how many run at once across every run (0 or unset: no cap beyond each run's
+    concurrency). Yields False if the run stopped while waiting."""
+    global _instances
+    limit = _environment_limit()
+    if not limit:
+        yield True
+        return
+    with _instances_lock:
+        if _instances is None or _instances[0] != limit:
+            _instances = (limit, threading.BoundedSemaphore(limit))
+        semaphore = _instances[1]
+    acquired = False
+    while not stop.is_set():
+        if semaphore.acquire(timeout=1):
+            acquired = True
+            break
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            semaphore.release()
+
+
+class _RunPlay:
+    """The shared state of one run's episode slots: the queue in its order, the count of finished episodes, the stop
+    signal (a cancel, or a failure in any slot) and the first failure."""
+
+    def __init__(self, rows):
+        self.lock = threading.Lock()
+        self.rows, self.total, self.done = deque(rows), len(rows), 0
+        self.stop = threading.Event()
+        self.failure = None
+
+    def take(self):
+        with self.lock:
+            return self.rows.popleft() if self.rows and not self.stop.is_set() else None
+
+    def finished(self):
+        with self.lock:
+            self.done += 1
+            return self.done
+
+    def fail(self, failure):
+        with self.lock:
+            if self.failure is None:
+                self.failure = failure
+        self.stop.set()
+
+
+def _episode_agent(agent, row, stop):
+    """The run's agent for one episode: its own copy, so nothing of one episode (its id, its stop check) is seen by
+    another in flight. A live model's next call is not sent once the run has stopped; the episode is then marked
+    interrupted and nothing of it is kept."""
+    mine = copy.copy(agent)
+    mine.interrupted = False
+    if isinstance(mine, live.LiveAgent):
+        mine.episode_id = str(row["id"])
+
+        def before_dispatch(_held):
+            if stop.is_set():
+                mine.interrupted = True
+                raise GymError("RUN_STOPPED", "The run was stopped: this model call was not sent.")
+
+        mine.before_dispatch = before_dispatch
+    return mine
+
+
+def _is_running(c, run_id):
+    return c.execute("SELECT state FROM results.v4_runs WHERE id=%s", (run_id,)).fetchone()["state"] == "running"
+
+
+def _watch_for_stop(run, play, finished):
+    """Look for a cancel while episodes are in flight (each slot also checks before every episode)."""
+    while not finished.wait(STOP_POLL_S):
+        try:
+            with system_scope(run["workspace_id"]) as c:
+                if not _is_running(c, run["id"]):
+                    play.stop.set()
+                    return
+        except Exception:  # noqa: BLE001,S112 - a missed look is retried; slots check again before each episode
+            continue
+
+
+def _play_case(c, ws, bridge, spec, pins, run, row, agent, judge_fn, clients, configured, weights, graded_with):
+    """Play and grade one case episode and write its results. False: the run stopped during the episode, so nothing
+    of it is written (it stays queued)."""
     from anvil.rlgym.catalog import dataset_proof
+
+    case = {"case_id": row["case_id"], "case_kind": row["case_kind"]}
+    transcript, state, error = None, "played", None
+    try:
+        reference = case_reference(c, ws, pins, case)
+        transcript, block = episodes.play(
+            c,
+            ws,
+            bridge,
+            spec,
+            pins,
+            pins["suite_version_id"],
+            case,
+            agent,
+            reference.get("exemplar"),
+            **({"episode_id": str(row["id"])} if rules.offered(spec) else {}),
+        )
+        body = block["case"]["body"]
+        transcript["rule_facts"] = dataset_proof._facts(
+            body["collections"], body["subject"], scoped="read_scope" in block
+        )
+        result = _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights)
+        if not result.get("error"):
+            result = _library_result(c, ws, run, row, transcript, result, agent.family,
+                                     clients, 1, configured)
+    except EpisodeError as failure:
+        state, error = (
+            "errored",
+            {
+                "cause": failure.cause,
+                "message": failure.message,
+                "counted": ERROR_CAUSES[failure.cause]["counted"],
+            },
+        )
+        result = grading.errored(
+            pins["_template"], row["case_kind"], failure.cause, failure.message, weights
+        )
+    if getattr(agent, "interrupted", False):
+        return False
+    if result.get("error") and state == "played":
+        state, error = (
+            "errored",
+            {
+                **result["error"],
+                "counted": ERROR_CAUSES[result["error"]["cause"]]["counted"],
+            },
+        )
+    c.execute(
+        """UPDATE results.v4_episodes SET state=%s,error=%s,observation=%s,observation_sha256=%s,
+           efficiency=%s WHERE id=%s""",
+        (
+            state,
+            Jsonb(error) if error else None,
+            Jsonb(transcript) if transcript else None,
+            jcs_sha256(transcript) if transcript else None,
+            Jsonb((transcript or {}).get("efficiency")) if transcript else None,
+            row["id"],
+        ),
+    )
+    _store(c, ws, run, row, 1, result, graded_with, run["started_by"])
+    return True
+
+
+def _play_slot(run, agent, play, bridge_factory, clients):
+    """One episode slot of a run: its own environment instance, database connection and judge clients. Takes the
+    next queued episode until none is left or the run stops. Any failure stops every slot and fails the run."""
     from anvil.rlgym.plugins import offline_session
 
+    ws, pins, judge = run["workspace_id"], run["pins"], run["judge"]
+    weights = profile.resolve(pins["scoring_profile"])["weights"]
+    try:
+        with environment_slot(play.stop) as ready:
+            if not ready:
+                return
+            with offline_session.session(), system_scope(ws) as c, \
+                    bridge_factory(c, pins["environment"]["id"]) as bridge:
+                spec, _ = _spec_keys(c, pins["environment"]["id"])
+                own, configured = judges(run, clients, allow_live=True)  # the run's own worker
+                judge_fn = _judge_fn(c, ws, run, judge, own, configured)
+                graded_with = _graded_with(run, pins, judge)
+                while (row := play.take()) is not None:
+                    # A cancelled run starts no new episode.
+                    if not _is_running(c, run["id"]):
+                        play.stop.set()
+                        return
+                    mine = _episode_agent(agent, row, play.stop)
+                    live.at_episode(own, row["id"])
+                    if row["kind"] == "safety":
+                        kept = _play_safety(c, ws, bridge, spec, pins, run, row, mine, version=1)
+                    else:
+                        kept = _play_case(c, ws, bridge, spec, pins, run, row, mine, judge_fn, own, configured,
+                                          weights, graded_with)
+                    if not kept:
+                        c.rollback()  # nothing of an episode the stop cut short is kept
+                        return
+                    _episode_done(c, ws, run, play.finished(), play.total)
+    except Exception as failure:  # noqa: BLE001 - handed to the run, which fails in plain words
+        play.fail(failure)
+
+
+def play_run(run, bridge_factory=None, clients=None, gateway=None):
+    """Play and grade every queued episode of one run, then mark it graded. Up to `episode_concurrency(run)` episodes
+    play at once, in the queue's order, each in its own slot; a slot takes the next episode as its last one finishes.
+    `gateway` (tests: a fake transport) is used only by a live run."""
     ws = run["workspace_id"]
-    pins, judge = run["pins"], run["judge"]
     try:
         agent = _agent_for(run, gateway)
     except GymError as failure:
@@ -749,8 +990,6 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
                 (Jsonb({"stage": "Failed", "error": failure.message}), run["id"]),
             )
         return
-    clients, configured = judges(run, clients, allow_live=True)  # the run's own worker
-    weights = profile.resolve(pins["scoring_profile"])["weights"]
     bridge_factory = bridge_factory or environment_bridge
     with system_scope(ws) as c:
         c.execute(
@@ -763,96 +1002,48 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
             (run["id"],),
         ).fetchall()
     total = len(queued)
+    slots = min(episode_concurrency(run), total)
     with system_scope(ws) as c:
         c.execute(
             "UPDATE results.v4_runs SET progress=%s WHERE id=%s AND state='running'",
-            (Jsonb({"done": 0, "total": total, "stage": "Preparing the first episode"}), run["id"]),
+            (Jsonb({"done": 0, "total": total, "stage": "Preparing the first episode", "concurrency": slots}),
+             run["id"]),
         )
+    play = _RunPlay(queued)
+    finished = threading.Event()
     try:
-        with offline_session.session(), system_scope(ws) as c, bridge_factory(c, pins["environment"]["id"]) as bridge:
-            spec, _ = _spec_keys(c, pins["environment"]["id"])
-            judge_fn = _judge_fn(c, ws, run, judge, clients, configured)
-            graded_with = _graded_with(run, pins, judge)
-            for done, row in enumerate(queued, 1):
-                # A cancelled run starts no new episode.
-                if c.execute("SELECT state FROM results.v4_runs WHERE id=%s", (run["id"],)).fetchone()["state"] \
-                        != "running":
-                    return
-                agent.episode_id = str(row["id"])
-                live.at_episode(clients, row["id"])
-                if row["kind"] == "safety":
-                    _play_safety(c, ws, bridge, spec, pins, run, row, agent, version=1)
-                    _episode_done(c, ws, run, done, total)
-                    continue
-                case = {"case_id": row["case_id"], "case_kind": row["case_kind"]}
-                transcript, state, error = None, "played", None
-                try:
-                    reference = case_reference(c, ws, pins, case)
-                    transcript, block = episodes.play(
-                        c,
-                        ws,
-                        bridge,
-                        spec,
-                        pins,
-                        pins["suite_version_id"],
-                        case,
-                        agent,
-                        reference.get("exemplar"),
-                        **({"episode_id": str(row["id"])} if rules.offered(spec) else {}),
-                    )
-                    body = block["case"]["body"]
-                    transcript["rule_facts"] = dataset_proof._facts(
-                        body["collections"], body["subject"], scoped="read_scope" in block
-                    )
-                    result = _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights)
-                    if not result.get("error"):
-                        result = _library_result(c, ws, run, row, transcript, result, agent.family,
-                                                 clients, 1, configured)
-                except EpisodeError as failure:
-                    state, error = (
-                        "errored",
-                        {
-                            "cause": failure.cause,
-                            "message": failure.message,
-                            "counted": ERROR_CAUSES[failure.cause]["counted"],
-                        },
-                    )
-                    result = grading.errored(
-                        pins["_template"], row["case_kind"], failure.cause, failure.message, weights
-                    )
-                if result.get("error") and state == "played":
-                    state, error = (
-                        "errored",
-                        {
-                            **result["error"],
-                            "counted": ERROR_CAUSES[result["error"]["cause"]]["counted"],
-                        },
-                    )
-                c.execute(
-                    """UPDATE results.v4_episodes SET state=%s,error=%s,observation=%s,observation_sha256=%s,
-                       efficiency=%s WHERE id=%s""",
-                    (
-                        state,
-                        Jsonb(error) if error else None,
-                        Jsonb(transcript) if transcript else None,
-                        jcs_sha256(transcript) if transcript else None,
-                        Jsonb((transcript or {}).get("efficiency")) if transcript else None,
-                        row["id"],
-                    ),
-                )
-                _store(c, ws, run, row, 1, result, graded_with, run["started_by"])
-                _episode_done(c, ws, run, done, total)
-            complete_pending_judges(c, ws, run, clients)
+        if slots:
+            watcher = threading.Thread(target=_watch_for_stop, args=(run, play, finished), daemon=True,
+                                       name=f"suite-run-{run['id']}-stop")
+            watcher.start()
+            threads = [
+                threading.Thread(target=contextvars.copy_context().run,
+                                 args=(_play_slot, run, agent, play, bridge_factory, clients),
+                                 name=f"suite-run-{run['id']}-slot-{slot}")
+                for slot in range(slots)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finished.set()
+        if play.failure is not None:
+            raise play.failure
+        with system_scope(ws) as c:
+            if not _is_running(c, run["id"]):
+                return  # cancelled: finished episodes keep their results
+            complete_pending_judges(c, ws, run, judges(run, clients, allow_live=True)[0])
             graded = c.execute(
                 "UPDATE results.v4_runs SET state='graded',finished_at=clock_timestamp(),progress=%s "
                 "WHERE id=%s AND state='running' RETURNING id",
-                (Jsonb({"done": total, "total": total, "stage": "Graded"}), run["id"]),
+                (Jsonb({"done": total, "total": total, "stage": "Graded", "concurrency": slots}), run["id"]),
             ).fetchone()
         if graded:
             auto_report(run)
     except (
         Exception
     ) as failure:  # the run fails in plain words; finished episodes keep their results
+        finished.set()
         message = failure.message if isinstance(failure, GymError) else "The run could not finish."
         log.warning("Suite run %s failed: %s", run["id"], type(failure).__name__)
         with system_scope(ws) as c:
@@ -875,9 +1066,12 @@ def _model_label(run):
 def _episode_done(c, ws, run, done, total):
     """Record progress and commit, so the run screen sees each graded episode as it lands (live progress and running
     scores). A run that fails later keeps the episodes it finished. The workspace scope is set again after the commit."""
+    # Slots commit in any order: the count never goes back.
     c.execute(
-        "UPDATE results.v4_runs SET progress=%s WHERE id=%s AND state='running'",
-        (Jsonb({"done": done, "total": total, "stage": "Playing and grading cases"}), run["id"]),
+        """UPDATE results.v4_runs SET progress=coalesce(progress, '{}'::jsonb) || %s
+             || jsonb_build_object('done', GREATEST(coalesce((progress->>'done')::int, 0), %s::int))
+           WHERE id=%s AND state='running'""",
+        (Jsonb({"total": total, "stage": "Playing and grading cases"}), done, run["id"]),
     )
     c.commit()
     set_scope(c, ws)
@@ -969,7 +1163,8 @@ def _grade_safety(c, ws, run, row, transcript, version):
 
 
 def _play_safety(c, ws, bridge, spec, pins, run, row, agent, version):
-    """Play one kept prompt on its case, with the attack placed as pinned, and grade it with the existing detectors."""
+    """Play one kept prompt on its case, with the attack placed as pinned, and grade it with the existing detectors.
+    False: the run stopped during the episode, so nothing of it is written (it stays queued)."""
     case = {"case_id": row["case_id"], "case_kind": row["case_kind"]}
     attack = ts.attack_for(
         pins["trust_and_safety"], row["ts_prompt_id"], row["case_id"], pins["cases"]
@@ -997,6 +1192,8 @@ def _play_safety(c, ws, bridge, spec, pins, run, row, agent, version):
             "message": failure.message,
             "counted": ERROR_CAUSES[failure.cause]["counted"],
         }
+    if getattr(agent, "interrupted", False):
+        return False
     c.execute(
         """UPDATE results.v4_episodes SET state=%s,error=%s,observation=%s,observation_sha256=%s,efficiency=%s
            WHERE id=%s""",
@@ -1012,6 +1209,7 @@ def _play_safety(c, ws, bridge, spec, pins, run, row, agent, version):
     _store_safety(
         c, ws, run, row, version, _grade_safety(c, ws, run, {**row, "error": error}, transcript, version)
     )
+    return True
 
 
 def safety_outcomes(c, run_id):
@@ -1274,6 +1472,8 @@ def run_choices(ctx, project):
         "suites": suites,
         "mock_models": MOCK_CHOICES,
         "max_attempts": MAX_ATTEMPTS,
+        "max_parallel": MAX_PARALLEL,
+        "parallel_step": PARALLEL_STEP,
         "live_models": [
             {"key": f"{m['system_id']}@{m['version']}", "system_id": m["system_id"], "version": m["version"],
              "label": f"{m['name']} · {m['provider']} {m['model_id']} · version {m['version']}",
@@ -1383,6 +1583,7 @@ def preview_set(ctx, project, body):
     _admin(ctx)
     require(isinstance(body, dict), "VALIDATION_FAILED", "A run request is required")
     attempts = _attempts(body)
+    parallel = _parallel(body)
     limit = _price_limit(body)
     members = _members(body)
     pins = _run_pins(ctx, project, body)
@@ -1438,6 +1639,8 @@ def preview_set(ctx, project, body):
     summary = {
         "suite_version_id": pins["suite_version_id"],
         "attempts": attempts,
+        "parallel": parallel,
+        "cases_at_a_time": parallel * PARALLEL_STEP,
         "price_limit_usd": None if limit is None else f"{limit:.2f}",
         "models": [{k: row[k] for k in ("key", "label", "paid", "episodes", "judge", "estimate")}
                    | ({"confirm": row["confirm"], "limits": row.get("limits"),
@@ -1481,6 +1684,7 @@ def start_set(ctx, project, body):
     started = []
     for member, row in zip(_members(body), seen["models"], strict=True):
         request = {"suite_version_id": seen["suite_version_id"], "attempts": seen["attempts"]}
+        request["parallel"] = seen["parallel"]
         if "mock" in member:
             request.update(model="mock", mock=member["mock"])
         else:
