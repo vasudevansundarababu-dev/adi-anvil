@@ -158,6 +158,11 @@
           "description": "SHA-256 of the document's bytes as uploaded to Authoring. For a captured document it equals capture.sha256.",
           "$ref": "urn:adi-labs:utility:common:v1#/$defs/sha256"
         },
+        "effective_from": {
+          "description": "The document's own effective date, as Authoring holds it (D-090). A rule version without its own date is in force from it (owner decision #113, 2 Jan 2027).",
+          "type": "string",
+          "format": "date"
+        },
         "capture": {
           "description": "Where and when an official text was downloaded (owner, 25 Nov: the California document was downloaded from California sites). Required for official_text.",
           "type": "object",
