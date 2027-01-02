@@ -23,8 +23,10 @@ def library_rows(bank, table):
     if table in {"library_policies", "library_regulations"}:
         rows = []
         for rule in bank.library.get("rules", []):
-            regulation = rule.get("kind") == "regulation"
-            if regulation != (table == "library_regulations"):
+            # Decision #108: policy.read (library_policies) serves every kind of rule, regulations included; the
+            # regulation-only table stays for the catalogs whose regulation.read reads it.
+            regulation = table == "library_regulations"
+            if regulation and rule.get("kind") != "regulation":
                 continue
             for version in rule["versions"]:
                 effective = version.get("effective") or {}

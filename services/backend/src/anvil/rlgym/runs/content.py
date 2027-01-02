@@ -954,8 +954,10 @@ def dataset_library(approved, fields, rule_bindings=None):
     body = {}
     if allowed := fields.get(LIBRARY_TOOLS["policy.read"]):
         body["rules"] = []
+        # Decision #108: regulations are listed like any other rule (kind, versions, pinned/steps/inputs where the
+        # spec declares them); only restricted rules and versions stay out.
         for rule in source.get("rules", []):
-            if rule.get("kind") == "regulation" or rule.get("access_scope") == "restricted":
+            if rule.get("access_scope") == "restricted":
                 continue
             versions = []
             for version in rule["versions"]:
