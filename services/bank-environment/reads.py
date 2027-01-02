@@ -62,6 +62,10 @@ READERS = {
 PARTY_ARGS = ("party_id", "customer_id", "applicant_id", "from_party_id", "owned_party_id")
 PAGE_SIZE = 50
 _FILTER = re.compile(r"[\w:@. -]+", re.ASCII)
+# A bank column that holds a client's own id (m_client.id) or links to another client (owner_client_id,
+# person_client_id, ...). In a case-scoped catalog a read gives it as that client's party id, the id every other read
+# takes, and only for a party on the case (decision #131; A-615 links the case's people).
+_CLIENT_ID = re.compile(r"public\.m_client\.id|[a-z_0-9]+\.[a-z_0-9]+\.[a-z_0-9]+_client_id")
 
 
 def date_value(value):
@@ -107,6 +111,7 @@ class BankReads:
         self.scope = bank.scope
         self.subject = self.scope.get("subject_party_id")
         self.case = {"case_id": bank.case_id}
+        self._client_refs = None
 
     def refs(self, *kinds):
         return {str(row["record_ref"]) for row in self.bank.collection("case_record")
@@ -270,9 +275,16 @@ class BankReads:
     def latest(self, rows):
         return max(rows, key=self.bank.event_time, default={})
 
+    def case_client_refs(self):
+        """{Fineract client id: party id} for the case's own parties, read once per call."""
+        if self._client_refs is None:
+            self._client_refs = {self.client(ref)["id"]: ref for ref in sorted(self.parties())}
+        return self._client_refs
+
     def project(self, op, schema, arguments, rows, *, paginate=True):
         items = schema.get("properties", {}).get("items", {}).get("items")
         properties = (items or schema).get("properties", {})
+        scoped = bool(getattr(self.bank, "catalog_document", {}).get("project_scoped_reads"))
         result = []
         for sources in rows:
             record = {}
@@ -284,6 +296,8 @@ class BankReads:
                     value = sources.get("derived", {}).get(name)
                 if name in sources.get("projection", {}):
                     value = sources["projection"][name]
+                if scoped and type(value) is int and _CLIENT_ID.fullmatch(source):
+                    value = self.case_client_refs().get(value)
                 if value is not None:
                     converted = self.value(value, definition)
                     if "enum" not in definition or converted in definition["enum"]:
@@ -348,6 +362,7 @@ class BankReads:
             "fullname": raw.get("fullname"),
             "date_of_birth": date_value(raw.get("dateOfBirth")), "activation_date": raw.get("activationDate"),
             "legal_form_enum": raw.get("legalForm"), "office_id": raw.get("officeId"), "is_staff": raw.get("isStaff"),
+            "status_enum": raw.get("status"),
         })
         org = raw.get("clientNonPersonDetails") or {}
         return {"public.m_client": client, "public.m_client_non_person": {
@@ -733,7 +748,7 @@ class BankReads:
                         "document_key": identifier.get("documentKey"), "description": identifier.get("description"),
                         "expiry_date": identifier.get("expiryDate"), "issuance_date": identifier.get("issuanceDate"),
                     },
-                    "public.m_document": {"type": metadata.get("type")},
+                    "public.m_document": {"type": metadata.get("type"), "name": metadata.get("name")},
                 }
                 if requested is not None:
                     if contents is None:

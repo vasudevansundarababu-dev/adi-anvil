@@ -45,6 +45,7 @@ tests/unit/test_zen_grading_bank_revision.py
 tests/unit/test_bank_environment_case_parties.py
 tests/unit/test_bank_business_check.py
 tests/unit/test_collection_keys_unit.py
+tests/unit/test_bank_environment_k2_named_reads.py
 
 # suites
 tests/unit/test_a561_library_readiness.py
