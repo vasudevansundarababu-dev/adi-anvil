@@ -68,6 +68,7 @@ class Intake:
     derived: dict = field(default_factory=dict)  # the library's own derived facts: id -> {definition, type, defined_by}
     guidance: dict = field(default_factory=dict)  # exact versions with no requirement
     value_rules: dict = field(default_factory=dict)  # exact versions producing private Stage A values
+    effective: dict = field(default_factory=dict)  # decision #110: every version's key -> its `effective` block
 
     @property
     def many(self):
@@ -102,7 +103,7 @@ def read(library, catalog, requirements=None):
     if not carries and not companion:
         raise IntakeError("No rule carries a requirement check. Add the companion requirements file.")
     rules, ungraded, problems, all_keys = [], [], [], {}
-    used_keys, guidance, producers = set(), {}, {}
+    used_keys, guidance, producers, effective = set(), {}, {}, {}
     for rule in library["rules"]:
         rule_id = rule.get("rule_id")
         versions = rule.get("versions") or []
@@ -111,6 +112,8 @@ def read(library, catalog, requirements=None):
         chosen = None
         for n, item in enumerate(versions):
             key = f"{rule_id}@{item.get('version')}"
+            if isinstance(item.get("effective"), dict):
+                effective[key] = item["effective"]
             inside = item.get("requirement_check")
             beside = companion.get(key)
             if beside is not None:
@@ -192,6 +195,7 @@ def read(library, catalog, requirements=None):
     intake.derived = derived
     intake.guidance = guidance
     intake.value_rules = producers
+    intake.effective = effective
     return intake
 
 

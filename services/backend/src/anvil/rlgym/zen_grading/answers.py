@@ -1,6 +1,8 @@
 """Build and retain case answers on the grading side of dataset checks."""
 
 import json
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from psycopg.types.json import Jsonb
 
@@ -87,17 +89,60 @@ def _required_operation(rule, fmap, expected_inputs, many):
     return None
 
 
+def _moment(text, zone):
+    value = datetime.fromisoformat(text)
+    return value if value.tzinfo else value.replace(tzinfo=zone)
+
+
+def in_force(effective, clock_now, time_zone=None):
+    """Decision #110: whether a rule version is in force at a case's clock, by the environment's own rule (the bank
+    image serves a rule only when its `effective_from` is at or before the clock): a date is its start in the case's
+    time zone, a time without an offset is read in that zone, and the zone is the case's operating profile's, else UTC
+    (as the RL Gym's reset sets the clock). A version with no start date, or a case with no clock, is in force."""
+    start = (effective or {}).get("from")
+    if not isinstance(start, str) or not start or not isinstance(clock_now, str) or not clock_now:
+        return True
+    try:
+        zone = ZoneInfo(time_zone or "UTC")
+        return _moment(start, zone) <= _moment(clock_now, zone)
+    except (ValueError, TypeError, ZoneInfoNotFoundError):
+        return True
+
+
+def case_clock(case):
+    """The case's simulated clock and time zone: the case record's `clock_now` and the profile's `time_zone`."""
+    records = case.get("records") or {}
+    rows = records.get("env.case") or records.get("case") or []
+    if isinstance(rows, dict):
+        rows = [rows]
+    row = next((row for row in rows if isinstance(row, dict) and row.get("case_id") == case.get("case_id")), None)
+    profile = case.get("profile") if isinstance(case.get("profile"), dict) else {}
+    return (row or {}).get("clock_now"), profile.get("time_zone")
+
+
+def not_in_force(case, plan, effective):
+    """The plan's rule versions whose effective date is after this case's clock."""
+    clock_now, zone = case_clock(case)
+    return {key for step in plan.get("steps", []) for key in step.get("rules", [])
+            if not in_force((effective or {}).get(key), clock_now, zone)}
+
+
 def make_case(case, plan, rules, catalog, fmap, many, details, rule_pins, *,
-              parties, guidance_versions, produced=None, excluded=None):
-    """Project a single evaluation into the case-answer contract without another case-table run."""
+              parties, guidance_versions, produced=None, excluded=None, effective=None):
+    """Project a single evaluation into the case-answer contract without another case-table run. Decision #110: a rule
+    version not yet in force at the case's clock is neither expected nor an obligation's support (`effective`: each
+    version's effective block)."""
     case_id = case["case_id"]
     rows, guidance, missing, case_rows = [], [], [], []
     action_rows, reasons = [], []
     mapping = action_map.rule_entries(plan.get(action_map.FIELD))
     produced = produced or {}
+    later = not_in_force(case, plan, effective)
     for step in plan["steps"]:
         step_key = str(step["key"])
         for key in dict.fromkeys(step.get("rules", [])):
+            if key in later:
+                continue
             if key in produced:
                 result = produced[key]
                 identity = {"step": step_key, "rule": key, "party": {"id": case_id, "role": "case"}}
@@ -188,7 +233,7 @@ def make_case(case, plan, rules, catalog, fmap, many, details, rule_pins, *,
         {"action": op, "rests_on": list(dict.fromkeys(ids))} for op, ids in actions.items()
     ]
     if mapping:
-        for tools, ids in action_map.obligations(mapping, rows, excluded=excluded):
+        for tools, ids in action_map.obligations(mapping, rows, excluded=set(excluded or ()) | later):
             required_actions.append({"action": tools[0], "rests_on": list(ids or ())})
             if ids is None:
                 reasons.append(f"{tools[0]}: the eval plan's supporting rules did not all apply.")
@@ -361,6 +406,7 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
                 guidance_versions=intake.guidance,
                 produced=produced,
                 excluded=excluded,
+                effective=getattr(intake, "effective", None),
             )
             if case_id in model_pins:
                 batch.documents[case_id]["pins"]["link_model"] = model_pins[case_id]
