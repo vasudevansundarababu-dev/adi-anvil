@@ -102,7 +102,7 @@ def _build(monkeypatch, rows=None):
 
     @contextmanager
     def bridge(_c, _environment_id):
-        yield env
+        yield env.instance()  # each episode slot has its own instance
 
     monkeypatch.setattr(suite_runs, "environment_bridge", bridge)
     return proc, project, env

@@ -202,6 +202,9 @@ class LiveCaller:
         self.tokens_in = self.tokens_out = 0
         self.cache_write_tokens = self.cache_read_tokens = 0
         self.cost = Decimal(0)
+        # Seconds this episode's calls waited for their provider slot or a 429 backoff (pacing): reported beside the
+        # episode's time, never part of a score.
+        self.paced_s = 0.0
         # An hourly-priced endpoint is metered by wall time: each call costs the time since the previous one ended; the
         # first call also the run's unmetered time before this episode (`metered_for_s`, never below HF's bill).
         self._last = time.monotonic() - float(metered_for_s or 0.0)
@@ -294,6 +297,7 @@ class LiveCaller:
             if self.deadline is not None and seconds >= remaining():
                 raise EpisodeDeadline("episode deadline reached while waiting for provider pacing")
             time.sleep(seconds)
+            self.paced_s += seconds
 
         est_in = sum(len(m["content"]) for m in messages) // 3 + 50  # conservative token estimate
         with system_scope(self.ws) as c:

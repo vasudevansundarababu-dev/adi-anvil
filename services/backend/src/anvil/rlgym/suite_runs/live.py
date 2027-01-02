@@ -728,6 +728,9 @@ class LiveAgent:
         self.family = maker_family(line["provider"], line["model_id"])
         self.config = {"system_id": line["system_id"], "version": line["version"]}
         self.episode_id = None
+        # Set per episode by the run's worker (`service._episode_agent`): called before every model call is sent, so a
+        # cancelled or failed run sends nothing more. None: no check.
+        self.before_dispatch = None
 
     def record(self):
         return {
@@ -757,7 +760,7 @@ class LiveAgent:
         seconds = float(params.get("episode_timeout_s") or DEFAULT_EPISODE_SECONDS)
         deadline = started + seconds
         caller = live.LiveCaller(self.gateway, self.ws, self.run_id, self.episode_id, self._model(),
-                                 deadline=deadline)
+                                 deadline=deadline, before_dispatch=self.before_dispatch)
         names = {s["name"] for s in template["steps"]}
         reviews = {r["name"] for r in template.get("reviews") or []}
         gates = {g["name"] for g in template.get("safety_gates") or []}
@@ -873,6 +876,9 @@ class LiveAgent:
             "tokens_in": caller.tokens_in + caller.cache_write_tokens + caller.cache_read_tokens,
             "tokens_out": caller.tokens_out,
             "time_ms": int((time.monotonic() - started) * 1000),
+            # Part of time_ms spent waiting for the provider's pacing slot or a 429 backoff (shared with the run's
+            # other episodes and runs on the same provider). Reported beside; it never changes a score.
+            "pacing_wait_ms": int(getattr(caller, "paced_s", 0) * 1000),
             "cost_usd": float(caller.cost),
             "cost_note": "Live model: every call is in the call ledger against the run's approval.",
         }

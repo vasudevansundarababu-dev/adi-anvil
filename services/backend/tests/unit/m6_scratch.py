@@ -7,6 +7,7 @@ scratch database has no confirmed Setup (and D-87 still blocks real right answer
 """
 
 import copy
+import threading
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -255,6 +256,9 @@ def reference_for(procedure, case):
     }
 
 
+_RESETS = threading.Lock()
+
+
 class Environment:
     """A fixture environment on the bridge interface: reset with content, tool calls, and the end state."""
 
@@ -266,12 +270,24 @@ class Environment:
             0,
             0,
         )
+        self.parent, self.instances = None, []
+
+    def instance(self):
+        """One environment instance, as each episode slot of a run starts its own: the same planted faults, its own
+        state and generation. Its resets are also counted here."""
+        own = type(self)(self.planted)
+        own.parent = self
+        self.instances.append(own)
+        return own
 
     def call(self, method, path, body=None):
         if path == "/reset":
             self.case = body[content.RESET_FIELD]
             self.generation += 1
             self.resets += 1
+            if self.parent is not None:
+                with _RESETS:
+                    self.parent.resets += 1
             self.state = {"decisions": [], "writes": []}
             subject = self.case["case"]["body"]["subject"]["id"]
             observation = {"ready": True, "reset_generation": self.generation}
@@ -658,7 +674,7 @@ def use_fixture_runtime(monkeypatch, procedure, environment=None):
 
     @contextmanager
     def bridge(_c, _environment_id):
-        yield env
+        yield env.instance()
 
     monkeypatch.setattr(suite_runs, "environment_bridge", bridge)
 
