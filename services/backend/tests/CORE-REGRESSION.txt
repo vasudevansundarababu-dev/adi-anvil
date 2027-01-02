@@ -1,0 +1,119 @@
+# RL Gym core regression suite. One path per line, relative to services/backend; '#' starts a comment.
+# Run: scripts/core-regression.sh (no database, no stack, no model calls). See TEST-AUDIT.md at the repo root.
+# Edit this list, not the test files. Core files that skip entirely without a scratch PostgreSQL are listed
+# at the end as comments: they add nothing here and run only with their scratch variables set.
+
+# import
+tests/contract/test_req_a06_v4_agreed_shape.py
+tests/contract/test_req_a06_v4_arrival.py
+tests/unit/test_a606_v4_project_readiness.py
+tests/unit/test_req_v4_d94_task_diagram.py
+
+# rules
+tests/unit/test_d82_setup_fingerprint.py
+tests/unit/test_d83_zen_empty_cells.py
+tests/unit/test_d84_null_equals_missing.py
+tests/unit/test_d85_retry_conversion.py
+tests/unit/test_req_d106_clause_subsections.py
+tests/unit/test_req_i4_d100_fixed_rules.py
+tests/unit/test_req_m3_custom_code.py
+tests/unit/test_req_v4_rule_bank.py
+tests/unit/test_req_v4_rule_bank_values.py
+tests/unit/test_req_v4_rule_studio.py
+tests/unit/test_rule_corrections.py
+tests/unit/test_zen_pinned_rule_values.py
+tests/unit/test_regulations_via_policy_read_unit.py
+tests/unit/test_rules_via_policy_read_unit.py
+
+# data
+tests/contract/test_req_g01_environment_readiness.py
+tests/unit/test_a501_case_scope.py
+tests/unit/test_a585_dataset_reset.py
+tests/unit/test_bank_environment_scoped_facts.py
+tests/unit/test_confirmed_bank_data_requests.py
+tests/unit/test_data_studio_data_sets_unit.py
+tests/unit/test_data_studio_situation_cases.py
+tests/unit/test_nb_c_bank_snapshot.py
+tests/unit/test_nb_er_environment_reader.py
+tests/unit/test_req_d102_newer_environment_ready.py
+tests/unit/test_req_d103_case_procedure_names.py
+tests/unit/test_req_d98_case_reference_pure.py
+tests/unit/test_req_d99_decision_tools_proof.py
+tests/unit/test_req_g03_dataset_split.py
+tests/unit/test_scoped_query_proof.py
+tests/unit/test_zen_grading_bank_revision.py
+tests/unit/test_bank_environment_case_parties.py
+tests/unit/test_collection_keys_unit.py
+
+# suites
+tests/unit/test_a561_library_readiness.py
+tests/unit/test_req_d97_safety_data.py
+tests/unit/test_req_i4_dataset_safety.py
+
+# runs-mock
+tests/unit/test_grader_step5_run_wiring.py
+tests/unit/test_suite_run_bank_lifetime.py
+
+# runs-live
+tests/e017/test_e017_concurrency.py
+tests/unit/test_a597_run_sets.py
+tests/unit/test_a605_live_estimate.py
+tests/unit/test_req_g1_live_suite_runs_pure.py
+tests/unit/test_rlgym_v2_live_unit.py
+tests/unit/test_run_area_owner_design.py
+tests/unit/test_live_assignment_no_rule_names_unit.py
+tests/unit/test_live_step_format_unit.py
+
+# zen-grading
+tests/unit/test_fact_map_studio_form.py
+tests/unit/test_grader_lane2_rule_service.py
+tests/unit/test_grading_case_links.py
+tests/unit/test_grading_link_model_registry.py
+tests/unit/test_nb_f_private_cases.py
+tests/unit/test_nb_tl_truth_labels.py
+tests/unit/test_req_v4_basic_evaluators.py
+tests/unit/test_suite_offline_evaluators.py
+tests/unit/test_zen_action_mapping.py
+tests/unit/test_zen_case_answers.py
+tests/unit/test_zen_grading_derived.py
+tests/unit/test_zen_grading_script_facts.py
+tests/unit/test_zen_grading_unit.py
+tests/unit/test_zen_trace_grade_hook_unit.py
+tests/unit/test_zen_trace_grade_unit.py
+tests/unit/test_answers_in_force_unit.py
+tests/unit/test_citation_grading_unit.py
+tests/unit/test_grading_safety_rules_unit.py
+tests/unit/test_perfect_agent_chain_gaps_unit.py
+
+# judges
+tests/unit/test_a610_provider_errors.py
+tests/unit/test_req_a485_judged_only_reader.py
+tests/unit/test_req_i05_d89_judgment_rules.py
+tests/unit/test_req_jm_judge_meaning.py
+tests/unit/test_req_m4_llm_judge.py
+
+# calibration
+tests/unit/test_a604_judge_prep.py
+tests/unit/test_a607_claude_writer.py
+tests/unit/test_a608_calibration_point_ids.py
+tests/unit/test_a611_label_revisions.py
+tests/unit/test_a613_calibration_writer.py
+
+# reports
+tests/unit/test_a609_judge_report.py
+tests/unit/test_req_m6_suite_runs_pure.py
+tests/unit/test_trace_report_unit.py
+
+# Core, but skip entirely without a scratch database or stack (not run by this list):
+#   tests/contract/test_req_m3_custom_code_flow.py
+#   tests/unit/test_req_i4_d104_confirm_examples.py
+#   tests/unit/test_req_g01_dataset_experiments.py
+#   tests/unit/test_req_d98_case_reference.py
+#   tests/unit/test_req_m6_acceptance.py
+#   tests/unit/test_req_m6_suite_runs.py
+#   tests/unit/test_req_g1_live_suite_runs.py
+#   tests/unit/test_req_g1_store_keys.py
+#   tests/unit/test_zen_grading_store.py
+#   tests/unit/test_req_d105_judge_dataset_cases.py
+#   tests/unit/test_req_m4_design_file_proof.py
+#   tests/unit/test_req_m4_llm_judge_store.py

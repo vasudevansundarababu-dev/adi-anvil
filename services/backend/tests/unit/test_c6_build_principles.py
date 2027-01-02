@@ -84,7 +84,7 @@ def product_files():
         path = Path(filename)
         if path.parts[0] not in SOURCE_ROOTS and filename not in {".env.example", "package.json"}:
             continue
-        if {"tests", "test", "fixtures", "node_modules", ".local", ".secrets"} & set(path.parts):
+        if {"tests", "tests_legacy", "test", "fixtures", "node_modules", ".local", ".secrets"} & set(path.parts):
             continue
         if path.name == ".env" or (ROOT / path).is_symlink() or not (ROOT / path).is_file():
             continue

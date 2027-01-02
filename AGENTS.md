@@ -40,3 +40,16 @@ The ones most often at stake in code:
 - Code check-in: until GCP deployment is enabled, no browser checks run on GitHub. Before a push or
   pull request, read the workflows on the target branch; if a browser job would start, mark the
   commit to skip checks or stop and ask.
+
+## Tests (owner, 1 Jan 2027)
+
+- Only K1 and the templates being authored now (K2) are current. Tests for older templates and environments are
+  retired to `services/backend/tests_legacy/`: kept, but not run, not counted and not repaired. Do not add tests there
+  or fix one there unless the owner asks.
+- Each task: run the core suite (`scripts/core-regression.sh`) plus the test files for the area you changed, and
+  report both.
+- Before a merge batch: the current full suite (`python -m pytest -q tests` in `services/backend`), never
+  `tests_legacy`.
+- A new test for the current flow goes in `services/backend/tests/`. Add it to
+  `services/backend/tests/CORE-REGRESSION.txt` when it covers a flow area the list does not yet cover.
+- `TEST-AUDIT.md` lists every test file's class and the known failures on head.
