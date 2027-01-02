@@ -22,6 +22,8 @@ tests/unit/test_req_v4_rule_bank_values.py
 tests/unit/test_req_v4_rule_studio.py
 tests/unit/test_rule_corrections.py
 tests/unit/test_zen_pinned_rule_values.py
+tests/unit/test_regulations_via_policy_read_unit.py
+tests/unit/test_rules_via_policy_read_unit.py
 
 # data
 tests/contract/test_req_g01_environment_readiness.py
@@ -40,6 +42,8 @@ tests/unit/test_req_d99_decision_tools_proof.py
 tests/unit/test_req_g03_dataset_split.py
 tests/unit/test_scoped_query_proof.py
 tests/unit/test_zen_grading_bank_revision.py
+tests/unit/test_bank_environment_case_parties.py
+tests/unit/test_collection_keys_unit.py
 
 # suites
 tests/unit/test_a561_library_readiness.py
@@ -57,6 +61,8 @@ tests/unit/test_a605_live_estimate.py
 tests/unit/test_req_g1_live_suite_runs_pure.py
 tests/unit/test_rlgym_v2_live_unit.py
 tests/unit/test_run_area_owner_design.py
+tests/unit/test_live_assignment_no_rule_names_unit.py
+tests/unit/test_live_step_format_unit.py
 
 # zen-grading
 tests/unit/test_fact_map_studio_form.py
@@ -74,6 +80,10 @@ tests/unit/test_zen_grading_script_facts.py
 tests/unit/test_zen_grading_unit.py
 tests/unit/test_zen_trace_grade_hook_unit.py
 tests/unit/test_zen_trace_grade_unit.py
+tests/unit/test_answers_in_force_unit.py
+tests/unit/test_citation_grading_unit.py
+tests/unit/test_grading_safety_rules_unit.py
+tests/unit/test_perfect_agent_chain_gaps_unit.py
 
 # judges
 tests/unit/test_a610_provider_errors.py

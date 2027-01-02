@@ -1,6 +1,6 @@
 # RL Gym backend test audit (1 Jan 2027)
 
-Audit of `services/backend/tests` on `automation/v3-build` head `64ba2e7c`, for a small core regression suite for the
+Audit of `services/backend/tests` on `automation/v3-build` head `64ba2e7c` (rebased on `aae33808` on 2 Jan, see below), for a small core regression suite for the
 current V4 flow. Nothing was deleted, skipped or changed in any test file: legacy tests are listed here for the owner to
 decide.
 
@@ -8,12 +8,12 @@ decide.
 
 | Class | Files | Tests |
 |---|---|---|
-| core | 83 | 817 |
+| core | 93 | 916 |
 | supporting | 60 | 652 |
 | legacy | 298 | 2770 |
-| all | 441 | 4239 |
+| all | 451 | 4338 |
 
-Core files by flow area: calibration 8, data 17, import 4, judges 5, reports 3, rules 14, runs-live 8, runs-mock 5, suites 3, zen-grading 16.
+Core files by flow area: calibration 8, data 19, import 4, judges 5, reports 3, rules 16, runs-live 10, runs-mock 5, suites 3, zen-grading 20.
 
 - **core**: exercises the current V4 flow directly: V4 project import, Rules (ZEN), Data (data sets, readiness, bank
   snapshots), suites, runs (mock and live), ZEN grading, LLM judges and calibration, run reports.
@@ -33,11 +33,11 @@ coordinator's run (see failures), so its files show 0 tests.
 - Runner: `scripts/core-regression.sh [pytest args]`. It uses `services/backend/.venv/bin/python` (override with
   `PYTHON=`), adds `ZEN_PATH=` to `PYTHONPATH` if `zen_engine` is not installed in the venv, points every database
   URL at a closed port, and turns live providers and real email off. No database, stack or model calls.
-- 71 files are run. 12 further core files skip entirely without a scratch PostgreSQL or the running stack
+- 81 files are run (71 on 1 Jan, plus the 10 added on 2 Jan). 12 further core files skip entirely without a scratch PostgreSQL or the running stack
   (`M4_GYM_SCRATCH_ADMIN_URL`, `E017_DB`, `M6_*` and similar); they are listed as comments at the end of the list and
   marked `db` below. Run them with their scratch variables when a change touches their area.
 
-## Proof on head `64ba2e7c`
+## Proof on head `64ba2e7c` (rebased on `aae33808` on 2 Jan, see below)
 
 Same environment as the coordinator's `backend.sh` (databases on a closed port, live providers off), Python 3.12
 venv from `uv sync --frozen`, `zen_engine` 2.1.3 on `PYTHONPATH`, on this Mac:
@@ -68,6 +68,20 @@ in the sandbox they fail for environment reasons, not product ones.
   grading, stored judge calibration or the live suite run end to end.
 - Lanes (`e017_proof`) are not on the V4 path; only the budget counter and provider pacing (`e017_concurrency`) are.
 
+
+## Rebased on 2 Jan 2027 (head `aae33808`)
+
+Rebased onto `aae33808` (#217 to #220). No upstream change touched a retired file. Ten new unit files cover the K1
+flow and were added to the core list: `test_answers_in_force_unit`, `test_citation_grading_unit`,
+`test_grading_safety_rules_unit`, `test_perfect_agent_chain_gaps_unit` (zen-grading), `test_bank_environment_case_parties`,
+`test_collection_keys_unit` (data), `test_regulations_via_policy_read_unit`, `test_rules_via_policy_read_unit` (rules),
+`test_live_assignment_no_rule_names_unit`, `test_live_step_format_unit` (runs-live). Core now runs 81 files.
+
+| Run on the rebased branch | Result | Time |
+|---|---|---|
+| Core, `scripts/core-regression.sh` | 809 passed, 35 skipped, 0 failed | 51 s (53 s wall) |
+| Same core files on the base `aae33808` | 809 passed, 35 skipped, 0 failed | 64 s |
+| Current full suite, `pytest tests` | 1,422 passed, 1 failed (`test_c6_a08`), 145 skipped, 4 xfailed, 1 error (`tests/integration`) | 68 s (71 s wall) |
 
 ## Retired tests (owner, 1 Jan 2027)
 
@@ -142,7 +156,9 @@ All failures below are classified **legacy**. None of them shows a defect in the
 | `tests/contract/test_req_g01_environment_readiness.py` | core | data | yes | 12 |  | V4 environment readiness probe, six checks, registry mirror |
 | `tests/unit/test_a501_case_scope.py` | core | data | yes | 4 |  | Case scope binds approved revision; limits restored fact reads |
 | `tests/unit/test_a585_dataset_reset.py` | core | data | yes | 6 |  | Dataset episode reset projects pinned library and clock (A-585) |
+| `tests/unit/test_bank_environment_case_parties.py` | core | data | yes | 8 |  | Reader finds every party on a case and their records through the bank service |
 | `tests/unit/test_bank_environment_scoped_facts.py` | core | data | yes | 4 |  | Synthetic Bank environment reader field scope (services/bank-environment) |
+| `tests/unit/test_collection_keys_unit.py` | core | data | yes | 6 |  | Every bank collection a read returns has a key, so citations match (#109) |
 | `tests/unit/test_confirmed_bank_data_requests.py` | core | data | yes | 4 |  | Confirmed bank data requests to Studio, roles and split |
 | `tests/unit/test_data_studio_data_sets_unit.py` | core | data | yes | 11 |  | Data Studio Find in bank / Save / Check request (1 Jan 2027 design) |
 | `tests/unit/test_data_studio_situation_cases.py` | core | data | yes | 9 |  | Data Studio situation cases via Studio fact-driven generator |
@@ -173,6 +189,7 @@ All failures below are classified **legacy**. None of them shows a defect in the
 | `tests/unit/test_d83_zen_empty_cells.py` | core | rules | yes | 2 |  | Rule Studio ZEN rule drafting/conversion fix (D-82..D-85) |
 | `tests/unit/test_d84_null_equals_missing.py` | core | rules | yes | 3 |  | Rule Studio ZEN rule drafting/conversion fix (D-82..D-85) |
 | `tests/unit/test_d85_retry_conversion.py` | core | rules | yes | 2 |  | Rule Studio ZEN rule drafting/conversion fix (D-82..D-85) |
+| `tests/unit/test_regulations_via_policy_read_unit.py` | core | rules | yes | 4 |  | policy.read also serves regulations (#108) |
 | `tests/unit/test_req_d106_clause_subsections.py` | core | rules | yes | 6 |  | Setup clause text with sub-clauses for rules and judge points (D-106) |
 | `tests/unit/test_req_i4_d100_fixed_rules.py` | core | rules | yes | 2 |  | Fixed rules, chained case proof and stated-reason judging (needs scratch PG, skips otherwise) |
 | `tests/unit/test_req_i4_d104_confirm_examples.py` | core | rules | db | 6 |  | Admin confirms rule examples fingerprint; readiness unblocks (needs scratch PG, skips otherwise) |
@@ -181,10 +198,13 @@ All failures below are classified **legacy**. None of them shows a defect in the
 | `tests/unit/test_req_v4_rule_bank_values.py` | core | rules | yes | 10 |  | V4 rule bank: bank fields, values and ZEN example checks (D-87/D-88) |
 | `tests/unit/test_req_v4_rule_studio.py` | core | rules | yes | 3 |  | Rule Studio resolves confirmed Setup text, offline pinned ZEN, trace |
 | `tests/unit/test_rule_corrections.py` | core | rules | yes | 8 |  | Rule notebook corrections: compile, shape check, fact-map limits |
+| `tests/unit/test_rules_via_policy_read_unit.py` | core | rules | yes | 9 |  | Agent finds each step rules through policy.read (#105, #106) |
 | `tests/unit/test_zen_pinned_rule_values.py` | core | rules | yes | 5 |  | Pinned rule values: plan value rules graded from trace |
 | `tests/e017/test_e017_concurrency.py` | core | runs-live | yes | 16 |  | Budget reservations, lane share and provider pacing on real PG (needs E017_DB, skips otherwise) |
 | `tests/unit/test_a597_run_sets.py` | core | runs-live | yes | 16 |  | A-597 run screen: mock and paid models, price limit, confirmation |
 | `tests/unit/test_a605_live_estimate.py` | core | runs-live | yes | 3 |  | Live estimate and confirmation with approval rows |
+| `tests/unit/test_live_assignment_no_rule_names_unit.py` | core | runs-live | yes | 2 |  | Live assignment names no rules (#105) |
+| `tests/unit/test_live_step_format_unit.py` | core | runs-live | yes | 16 |  | Live tool calls carry step in the right place (Live Run 20) |
 | `tests/unit/test_req_g1_live_suite_runs.py` | core | runs-live | db | 11 |  | V4 live suite run through live path with fake transport (needs scratch PG, skips otherwise) |
 | `tests/unit/test_req_g1_live_suite_runs_pure.py` | core | runs-live | yes | 12 |  | Live run judge family rule, gateway gate, instructions (pure) |
 | `tests/unit/test_req_g1_store_keys.py` | core | runs-live | db | 4 |  | Live call key from Admin Keys store, fake transport (needs scratch PG, skips otherwise) |
@@ -198,12 +218,16 @@ All failures below are classified **legacy**. None of them shows a defect in the
 | `tests/unit/test_a561_library_readiness.py` | core | suites | yes | 22 |  | Library readiness to suite and mock report on onboarding cases |
 | `tests/unit/test_req_d97_safety_data.py` | core | suites | yes | 7 |  | Trust & Safety data pinned with prompts and played (D-97; part scratch PG) |
 | `tests/unit/test_req_i4_dataset_safety.py` | core | suites | yes | 2 |  | Dataset suite safety revisions and run episode plan (needs scratch PG, skips otherwise) |
+| `tests/unit/test_answers_in_force_unit.py` | core | zen-grading | yes | 12 |  | Answer key and grader count only rules in force on the case date (#110) |
+| `tests/unit/test_citation_grading_unit.py` | core | zen-grading | yes | 14 |  | What a claim may cite and what counts as a claimed action (#107) |
 | `tests/unit/test_fact_map_studio_form.py` | core | zen-grading | yes | 17 |  | ZEN grading: fact map / rule service / case links |
 | `tests/unit/test_grader_lane2_rule_service.py` | core | zen-grading | yes | 18 |  | ZEN grading: fact map / rule service / case links |
 | `tests/unit/test_grading_case_links.py` | core | zen-grading | yes | 19 |  | ZEN grading: fact map / rule service / case links |
 | `tests/unit/test_grading_link_model_registry.py` | core | zen-grading | yes | 2 |  | Grading link models from signed Studio release |
+| `tests/unit/test_grading_safety_rules_unit.py` | core | zen-grading | yes | 15 |  | Critical-safety detectors: refused reads and authority (Live Run 22) |
 | `tests/unit/test_nb_f_private_cases.py` | core | zen-grading | yes | 2 |  | Private labelled cases checker and snapshot sidecars |
 | `tests/unit/test_nb_tl_truth_labels.py` | core | zen-grading | yes | 5 |  | Scripted episode graded on dataset truth labels |
+| `tests/unit/test_perfect_agent_chain_gaps_unit.py` | core | zen-grading | yes | 13 |  | Perfect-agent chain gaps: party roles, end state, party ids (#114, #115) |
 | `tests/unit/test_req_v4_basic_evaluators.py` | core | zen-grading | yes | 28 |  | V4 basic step evaluators: examples pass, planted faults fail |
 | `tests/unit/test_suite_offline_evaluators.py` | core | zen-grading | yes | 4 |  | Suite sandbox per pin; episode rule expressions share ZEN |
 | `tests/unit/test_zen_action_mapping.py` | core | zen-grading | yes | 2 |  | ZEN action mapping / Stage A case answers |
