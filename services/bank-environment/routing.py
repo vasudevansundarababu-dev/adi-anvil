@@ -15,7 +15,7 @@ _DATA_TABLE = re.compile(
     r" \(datatable=(dt_[a-z_0-9]+), apptableId=(client|savings account) id\)"
 )
 _SATELLITE_ROUTE = re.compile(r"PostgREST GET /([a-z_]+)\?([^ ]+) \(schema (compliance)\)")
-_SATELLITE_TABLES = {"monitoring_scenario", "prior_filing", "risk_rating_history"}
+_SATELLITE_TABLES = {"customer_request", "monitoring_scenario", "prior_filing", "risk_rating_history"}
 _SCOPED_BY = {
     "queue": "entity_id",
     "form_field": "application_id",
@@ -138,12 +138,15 @@ def output_properties(schema):
     return properties.get("items", {}).get("items", {}).get("properties", properties)
 
 
-def record_key(output_schema, route):
+def record_key(output_schema, route, primary_keys=None):
     """Decision #109: the output field that holds a record's own id, the `id` column of the table its records are rows
-    of (an existing natural id, never a made-up one). None when the read declares no such field."""
+    of (an existing natural id, never a made-up one); for a satellite read, whose tables have no `id` column, its
+    primary key as the bank model names it (decision #131). None when the read declares no such field."""
     source = record_source(route)
     if source is None:
         return None
+    satellite = isinstance(route[2], tuple) and len(route[2]) == 3
+    column = (primary_keys or {}).get(source, "id") if satellite else "id"
     names = [name for name, field in output_properties(output_schema).items()
-             if field.get("x-source") == f"{source}.id"]
+             if field.get("x-source") == f"{source}.{column}"]
     return names[0] if len(names) == 1 else None
