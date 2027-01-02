@@ -190,6 +190,8 @@ def for_episode(c, ws, pins, episode_id):
             if fact.get("availability") == "episode_evidence"
         },
         input_types={name: fact.get("type") for name, fact in intake.catalog.items()},
+        input_values={name: fact["allowed_values"] for name, fact in intake.catalog.items()
+                      if isinstance(fact.get("allowed_values"), list)},
     )
     service.party_shape = facts.party_shape(fmap)
     return service, {

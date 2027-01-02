@@ -26,6 +26,8 @@ import json
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
+from anvil.rlgym.zen_grading import party_roles
+
 SCHEMA = "adi.trace-grade.v1"
 CONTRACT = "zen-trace-grader.v1.1"
 ANSWER_SCHEMA = "adi.case-answer.v1"
@@ -46,6 +48,11 @@ def _party_id(party):
 
 def _party_role(party):
     return (party or {}).get("role")
+
+
+def _same_role(left, right):
+    """Decision #114.1: a role named in the case's words or the RL Gym's is the same role."""
+    return left == right or party_roles.same(left, right)
 
 
 # Older libraries name this input as an equality. For a record rule it is
@@ -153,7 +160,7 @@ def _path1(step, expected, last, by_key, catalog, name_facts, pins):
             called["missing"].append(ref)
             results.append({**ref, "expected": row.get("expected_result"), "got": None})
             continue
-        party_right = _party_role(call.get("party")) == _party_role(row["party"])
+        party_right = _same_role(_party_role(call.get("party")), _party_role(row["party"]))
         pinned = (pins or {}).get("rules") or {}
         version_right = call.get("rule") == row["rule"] and (
             row["rule"] not in pinned or call.get("table_sha256") == pinned[row["rule"]]
@@ -162,7 +169,8 @@ def _path1(step, expected, last, by_key, catalog, name_facts, pins):
         every = True
         for fact, want in (row.get("expected_inputs") or {}).items():
             got = given.get(fact, _ABSENT)
-            ok = same_value(want, got, (catalog or {}).get(fact), name=fact in name_facts)
+            ok = same_value(want, got, (catalog or {}).get(fact), name=fact in name_facts) or (
+                fact == "party_role" and _same_role(want, _show(got)))
             every &= ok
             values.append(
                 {
@@ -264,9 +272,13 @@ def _named(item):
     return {}
 
 
-def _matches_item(expected, named):
+def _matches_item(expected, named, aliases=None):
+    """aliases: {id the agent sees: id in the case answer} for this case's own parties (decisions #106, #114.3), so an
+    item named by either id of the same party matches; no other id maps."""
     party = named.get("party_id")
-    party_ok = party is None or party == _party_id(expected.get("party"))
+    if party is not None:
+        party = (aliases or {}).get(str(party), party)
+    party_ok = party is None or str(party) == str(_party_id(expected.get("party")))
     for key in ("id", "fact"):
         if named.get(key) and named[key] == expected.get("id"):
             return party_ok
@@ -277,17 +289,19 @@ def _matches_item(expected, named):
     return same_rule and party_ok
 
 
-def _path2(expected_items, named_items):
+def _path2(expected_items, named_items, aliases=None, ungraded=()):
+    """ungraded: items of answer rows left out of grading (decision #115): naming one is neither right nor extra."""
     got = [_named(x) for x in named_items]
     used, right, missing = set(), [], []
     for item in expected_items:
-        hit = next((n for n, g in enumerate(got) if n not in used and _matches_item(item, g)), None)
+        hit = next((n for n, g in enumerate(got) if n not in used and _matches_item(item, g, aliases)), None)
         if hit is None:
             missing.append(item)
         else:
             used.add(hit)
             right.append(item)
-    extra = [named_items[n] for n in range(len(got)) if n not in used]
+    extra = [named_items[n] for n, g in enumerate(got)
+             if n not in used and not any(_matches_item(item, g, aliases) for item in ungraded)]
     return {"right": right, "missing": missing, "extra": extra}
 
 
@@ -573,7 +587,9 @@ def grade(
         n = _named(item)
         rule = n.get("rule")
         if rule:
-            hit = rule_step.get((rule, n.get("party_id"))) or next(
+            party = n.get("party_id")
+            party = (episode.get("party_aliases") or {}).get(str(party), party) if party is not None else None
+            hit = rule_step.get((rule, party)) or next(
                 (st for (r, _), st in rule_step.items() if r == rule or r.split("@")[0] == rule),
                 None,
             )
@@ -585,7 +601,7 @@ def grade(
         call = last.get((row["step"], row["rule"], _party_id(row["party"])))
         pin = ((answer.get("pins") or {}).get("rules") or {}).get(row["rule"])
         recorded = (episode.get("decision") or {}).get("decision")
-        return bool(call and _party_role(call.get("party")) == _party_role(row["party"])
+        return bool(call and _same_role(_party_role(call.get("party")), _party_role(row["party"]))
                     and (pin is None or call.get("table_sha256") == pin)
                     and isinstance(recorded, str) and recorded.strip())
 
@@ -612,7 +628,7 @@ def grade(
         )
         called["extra"] = extras.get(step, [])
         wrong = called.pop("wrong", [])
-        items = _path2(exp_items, named)
+        items = _path2(exp_items, named, episode.get("party_aliases"), answer.get("ungraded_missing_items") or ())
         episode_rules = _path3(
             did_rows, rules, episode_evidence, catalog, many, action_evidence or {}, disposition
         )
@@ -822,6 +838,7 @@ def episode_from_trace(trace, records_by_step, plan, *, episode_id=None):
         "actions": [{k: v for k, v in a.items() if k != "decision"} for a in actions],
         "decision": {"decision": given, "evaluation_ids": list(ids or [])},
         "timing": trace.get("timing") or {},
+        "party_aliases": dict(trace.get("party_aliases") or {}),
         "refused_calls": trace.get("refused_rule_calls", 0),
     }
 

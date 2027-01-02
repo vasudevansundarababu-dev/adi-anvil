@@ -1619,6 +1619,7 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
                   critical_failures=(), answer=None, rule_traces=None, calibrated_steps=None, pinned_case_facts=None):
     """Grade a finished episode against its pinned answer and rule traces."""
     require(answer is not None, "CONTENT_BLOCKED", "The episode has no pinned library answer and rule traces.")
+    answer, unread = _readable_answer(answer, fmap, trace)
     excluded = known_gap_rules(intake, fmap)
     for row in answer["rules"] + answer.get("guidance_rules", []):
         excluded.pop(row["rule"], None)
@@ -1630,11 +1631,30 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
     ]
     rolled = _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces,
                                 judge=judge, efficiency=efficiency, critical_failures=critical_failures,
-                                excluded={(g["step"], g["rule"]) for g in gaps},
+                                excluded={(g["step"], g["rule"]) for g in gaps + unread},
                                 calibrated_steps=calibrated_steps, pinned_case_facts=pinned_case_facts)
-    if gaps:
-        rolled.setdefault("rules_not_scored", []).extend(gaps)
+    if gaps or unread:
+        rolled.setdefault("rules_not_scored", []).extend(gaps + unread)
     return rolled
+
+
+def _readable_answer(answer, fmap, trace):
+    """Decision #115: the answer without the rows whose inputs the agent could not read under the episode's read
+    scope (sealed with the episode), and a not-scored line for each. An episode sealed without its scope is graded on
+    the whole answer, as before."""
+    from anvil.rlgym.zen_grading import read_scope
+
+    scoped = (trace or {}).get("read_scope")
+    if not isinstance(scoped, dict) or not isinstance(scoped.get("paths"), list):
+        return answer, []
+    unreadable = read_scope.unreadable_facts(fmap, scoped["paths"], scoped.get("served_fields"))
+    answer, dropped = read_scope.drop_unreadable(answer, unreadable)
+    return answer, [
+        {"step": str(row["step"]), "rule": row["rule"], "party": row.get("party"),
+         "reason": "not scored: the agent cannot read " + ", ".join(row["unreadable_inputs"])
+                   + " under the read scope (#115)"}
+        for row in dropped
+    ]
 
 
 def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces, *,

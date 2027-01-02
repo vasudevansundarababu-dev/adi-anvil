@@ -756,15 +756,25 @@ class Bank:
                               (json.dumps(row), name, json.dumps(current)))
         return row
 
+    def written_collections(self):
+        """The collections the spec's write operations write to: where the agent's own writes land."""
+        return {name for operation in (self.spec or {}).get("operations", [])
+                if operation.get("effect") not in (None, "read")
+                for name in operation.get("collections") or () if isinstance(name, str)}
+
     def state(self):
+        """The episode's public end state, for the grader (never an agent operation). The read scope limits what the
+        agent reads; decision #114.2: the collections the agent writes to are kept whole, so the grader sees what the
+        agent wrote. Every other collection keeps the read scope's cut."""
         collections = {}
+        written = self.written_collections()
         for item in self.spec["schema"]["collections"]:
             if item.get("visibility") in ("private_reference", "private_rubric"):
                 continue
             keys = {field["name"]: field for field in item["fields"]
                     if field.get("visibility") not in ("private_reference", "private_rubric")}
             name = item["name"]
-            columns = self.allowed_columns(f"env.{name}")
+            columns = None if name in written else self.allowed_columns(f"env.{name}")
             if columns is not None:
                 keys = {key: value for key, value in keys.items() if key in columns}
                 if not keys:
