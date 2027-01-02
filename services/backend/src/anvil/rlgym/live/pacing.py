@@ -6,16 +6,26 @@ is a time in the database (runs.pacing_claim), so threads and processes agree. A
 overload answer, the provider is held for a backoff, and the request is sent again: the provider refused it, so
 nothing was processed or billed (ambiguous dispatch is never retried; that rule is unchanged).
 
+Owner, 2 Jan 2027 ("add the retry with parallel cases"): a provider's server error (500, 502, 503, 504) is a definite
+answer with no completion, so the same call is sent again too. Backoff is exponential with jitter, starting near 2 s,
+and a Retry-After the provider gave is honoured; after RETRIES the refusal is the call's answer, as before. Only the
+one call is sent again: the conversation and its tool calls are never replayed. A rate limit (429, 529) holds every
+lane on the provider; a server error waits for this request only.
+
 The provider's rpm is the workspace's Runner setting when stated; otherwise the calling model's own rpm, so a shared
 account is paced at the strictest model using it; otherwise DEFAULT_RPM.
 """
 
+import random
 import time
 
 DEFAULT_RPM = 30
 MAX_WAIT_S = 180  # the most a request waits for its slot plus backoffs; reservations are held at least this long
-RETRY_STATUSES = (429, 529)  # rate limited; Anthropic "overloaded": refused, not processed
-BACKOFF_S = (5, 15, 45)  # one retry after each; then the refusal is the call's answer
+RATE_STATUSES = (429, 529)  # rate limited; Anthropic "overloaded": refused, not processed; held for every lane
+SERVER_STATUSES = (500, 502, 503, 504)  # the provider's server failed the request: no completion was returned
+RETRY_STATUSES = RATE_STATUSES + SERVER_STATUSES
+BACKOFF_S = (2, 4, 8)  # the base wait before each retry (exponential); then the refusal is the call's answer
+JITTER = 0.25  # each wait is its base +/- up to a quarter, so slots that failed together do not resend together
 
 
 def _scope():
@@ -66,32 +76,67 @@ def wait_turn(provider, rpm, model_key=None, model_rpm=None, sleep=time.sleep):
 
 
 def refused_status(exc):
-    """The HTTP status of a provider refusal (GymError LIVE_REFUSED), or None."""
-    if getattr(exc, "code", None) != "LIVE_REFUSED":
+    """The HTTP status of a provider refusal (GymError LIVE_REFUSED, or a judge's provider failure that carries its
+    status), or None."""
+    details = getattr(exc, "details", None) or {}
+    if getattr(exc, "code", None) != "LIVE_REFUSED" and not details.get("provider_refusal"):
         return None
-    status = (getattr(exc, "details", None) or {}).get("status")
+    status = details.get("status")
     return status if isinstance(status, int) else None
 
 
-def send(provider, rpm, call, *, model_key=None, model_rpm=None, retries=None, sleep=time.sleep):
-    """Send `call()` paced; on a 429 or overload, hold the provider for a backoff and send again (at most
-    len(BACKOFF_S) times). Each refusal is appended to `retries` ({reason, detail, cost_usd: 0}) so the call ledger
-    shows it. Any other error, and an ambiguous one, is raised at once."""
+def retry_after(exc):
+    """The seconds the provider asked us to wait (its Retry-After), or None."""
+    value = (getattr(exc, "details", None) or {}).get("retry_after_s")
+    return float(value) if isinstance(value, int | float) and value >= 0 else None
+
+
+def backoff(attempt, asked=None, rand=random.random):
+    """The wait before retry `attempt` (0-based): the provider's Retry-After when given (at most MAX_WAIT_S), else the
+    exponential base with jitter."""
+    if asked is not None:
+        return min(float(asked), float(MAX_WAIT_S))
+    base = BACKOFF_S[min(attempt, len(BACKOFF_S) - 1)]
+    return base * (1 - JITTER + 2 * JITTER * rand())
+
+
+def send(provider, rpm, call, *, model_key=None, model_rpm=None, retries=None, sleep=time.sleep, shared_hold=True):
+    """Send `call()` paced; on a 429, an overload or a server error, wait a backoff and send the same call again (at
+    most len(BACKOFF_S) times). A rate limit holds the provider for every lane (`shared_hold`; a caller on its own key
+    waits alone). Each refusal is appended to `retries` ({reason, status, waited_s, detail, cost_usd: 0}) so the call
+    ledger and the episode show it. Any other error, and an ambiguous one, is raised at once; after the last retry
+    the refusal is raised, saying how many retries were sent. The backoffs of one call add up to at most MAX_WAIT_S,
+    so the call's reservation (held at least that long) never lapses while it waits. `rpm` None: no pacing."""
+    waited = 0.0
     for attempt in range(len(BACKOFF_S) + 1):
         wait_turn(provider, rpm, model_key, model_rpm, sleep=sleep)
         try:
             return call()
         except Exception as exc:
             status = refused_status(exc)
-            if status not in RETRY_STATUSES or attempt == len(BACKOFF_S):
+            if status not in RETRY_STATUSES:
                 raise
-            back = BACKOFF_S[attempt]
-            hold(f"provider:{provider}", back)
+            back = round(backoff(attempt, retry_after(exc)), 3)
+            if attempt == len(BACKOFF_S) or waited + back > MAX_WAIT_S:
+                if attempt and isinstance(getattr(exc, "message", None), str):
+                    exc.message = f"{exc.message} (after {attempt} retries)"
+                    exc.args = (exc.message,)
+                raise
+            waited += back
+            rate = status in RATE_STATUSES and shared_hold
+            if rate:
+                hold(f"provider:{provider}", back)  # the next wait_turn waits it out, with every other lane
+            else:
+                sleep(back)
             if retries is not None:
                 retries.append(
                     {
                         "reason": f"provider answered {status}",
-                        "detail": f"refused, not processed; every lane on {provider} held {back} s, then sent again",
+                        "status": status,
+                        "waited_s": back,
+                        "retry_after": retry_after(exc) is not None,
+                        "detail": (f"refused, not processed; every lane on {provider} held {back} s, then sent again"
+                                   if rate else f"no completion; this call waited {back} s, then was sent again"),
                         "cost_usd": 0,
                     }
                 )

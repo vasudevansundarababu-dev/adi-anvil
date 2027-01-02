@@ -49,7 +49,7 @@ def _error_object(body):
     return {}
 
 
-def _provider_failure(operation, status, code, message, *, credentials=(), prompt=()):
+def _provider_failure(operation, status, code, message, *, credentials=(), prompt=(), retry_after=None):
     # Only use selected error fields. SDK exception strings can include entire response bodies or request URLs.
     def clean(value, limit):
         if not isinstance(value, str):
@@ -75,7 +75,12 @@ def _provider_failure(operation, status, code, message, *, credentials=(), promp
     )))
     line = f"{operation} failed: {reason or 'No provider error details were returned.'}"
     log.warning("%s", line)
-    return GymError("CONTENT_BLOCKED", line)
+    # The provider's own answer (its status, and how long it asked us to wait), so a 429 or a server error can be
+    # sent again (`live.pacing.send`). Nothing of the request or the credential is kept.
+    details = {"provider_refusal": True, "status": status} if isinstance(status, int) else {}
+    if details and isinstance(retry_after, int | float) and retry_after >= 0:
+        details["retry_after_s"] = float(retry_after)
+    return GymError("CONTENT_BLOCKED", line, details)
 
 
 def _anthropic_complete(client, model, system, user, temperature, *, operation, credential, prompt=()):
@@ -88,9 +93,13 @@ def _anthropic_complete(client, model, system, user, temperature, *, operation, 
             messages=[{"role": "user", "content": user}], **_claude_sampling(model, temperature),
         )
     except anthropic.APIStatusError as error:
+        from anvil.rlgym.live.gateway import retry_after_seconds
+
         detail = _error_object(error.body)
+        headers = getattr(getattr(error, "response", None), "headers", None) or {}
         raise _provider_failure(
             operation, error.status_code, detail.get("type") or detail.get("code"), detail.get("message"), **secrets,
+            retry_after=retry_after_seconds(headers.get("retry-after")),
         ) from None
     except anthropic.APIConnectionError as error:
         raise _provider_failure(operation, None, type(error).__name__, error.message, **secrets) from None

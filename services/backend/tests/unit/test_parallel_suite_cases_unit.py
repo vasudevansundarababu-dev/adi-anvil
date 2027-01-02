@@ -16,27 +16,32 @@ LINE = {"provider": "anthropic", "model_id": "claude-test", "system_id": "s-1", 
         "live": {"approval_id": "la-1", "params": {}}}
 
 
-@pytest.mark.parametrize("value", [1, 5, 16])
-def test_a_run_may_ask_for_1_to_16_cases_at_a_time(value):
-    assert suite_runs._concurrency({"concurrency": value}) == value
-    assert suite_runs._concurrency({}) is None
+@pytest.mark.parametrize("value", [1, 2, 3, 4])
+def test_the_run_screen_figure_is_cases_at_a_time_in_fives(value):
+    assert suite_runs._parallel({"parallel": value}) == value
+    assert suite_runs.PARALLEL_STEP == 5 and suite_runs.MAX_CONCURRENCY == 20
 
 
-@pytest.mark.parametrize("value", [0, 17, "5", True, 2.5, -1])
+def test_without_the_figure_a_run_plays_five_at_a_time():
+    assert suite_runs._parallel({}) == 1
+
+
+@pytest.mark.parametrize("value", [0, 5, -1, "2", True, 2.5, None])
 def test_any_other_figure_is_refused(value):
     with pytest.raises(GymError) as refused:
-        suite_runs._concurrency({"concurrency": value})
-    assert refused.value.code == "VALIDATION_FAILED"
+        suite_runs._parallel({"parallel": value})
+    assert refused.value.code == "VALIDATION_FAILED" and "whole number from 1 to 4" in refused.value.message
 
 
-def test_five_at_a_time_by_default_the_setting_next_and_the_runs_own_figure_first(monkeypatch):
+def test_a_run_started_before_the_field_uses_the_setting_else_five(monkeypatch):
     monkeypatch.delenv("ANVIL_RLGYM_EPISODE_CONCURRENCY", raising=False)
     assert suite_runs.episode_concurrency({"agent": {}}) == 5
     monkeypatch.setenv("ANVIL_RLGYM_EPISODE_CONCURRENCY", "3")
     assert suite_runs.episode_concurrency({"agent": {}}) == 3
     assert suite_runs.episode_concurrency({"agent": {"concurrency": 2}}) == 2
     monkeypatch.setenv("ANVIL_RLGYM_EPISODE_CONCURRENCY", "99")
-    assert suite_runs.episode_concurrency({"agent": None}) == 16
+    assert suite_runs.episode_concurrency({"agent": None}) == 20
+    assert suite_runs.episode_concurrency({"agent": {"parallel": 2, "concurrency": 10}}) == 10
     monkeypatch.setenv("ANVIL_RLGYM_EPISODE_CONCURRENCY", "0")
     assert suite_runs.episode_concurrency({"agent": {}}) == 1
     monkeypatch.setenv("ANVIL_RLGYM_EPISODE_CONCURRENCY", "five")

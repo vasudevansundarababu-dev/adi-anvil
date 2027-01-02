@@ -232,7 +232,7 @@ def start(ctx, project, body, extra=None):
     live_run = live.wants_live(body)
     require(body.get("model") == "mock" or live_run, "CONFLICT", LIVE_REFUSAL)
     attempts = _attempts(body)
-    concurrency = _concurrency(body)
+    parallel = _parallel(body)
     if not live_run:
         try:
             agent = MockAgent(body.get("mock") or {"mode": "scripted"})
@@ -277,8 +277,7 @@ def start(ctx, project, body, extra=None):
         if live_run
         else {**agent.record(), "config": agent.config}
     )
-    if concurrency is not None:
-        agent_record = {**agent_record, "concurrency": concurrency}
+    agent_record = {**agent_record, "parallel": parallel, "concurrency": parallel * PARALLEL_STEP}
     if extra:
         agent_record = {**agent_record, **extra}
     number = ctx.c.execute(
@@ -727,24 +726,31 @@ def _agent_for(run, gateway):
     return live.LiveAgent(line, run["workspace_id"], str(run["id"]), gateway)
 
 
-MAX_CONCURRENCY = 16
-DEFAULT_CONCURRENCY = 5  # owner, 2 Jan 2027: "5 cases at a time for given model"
+# Owner, 2 Jan 2027: "in the increments of 5, It will be a parameter in the Run Screen ... If i say 1 means 5, if say 2
+# means 10 threads". The Run screen's "Cases at a time, in fives" field: 1 = 5 cases at a time per model, 2 = 10, ...
+PARALLEL_STEP = 5
+# At most 4 (20 at a time per model). Every case in flight is its own bank instance (about 1.5 GB) and shares the
+# provider's requests a minute with the run's other cases and runs; above 20 a single model would mostly wait.
+MAX_PARALLEL = 4
+MAX_CONCURRENCY = MAX_PARALLEL * PARALLEL_STEP
+DEFAULT_CONCURRENCY = PARALLEL_STEP
 STOP_POLL_S = 5.0  # how often a playing run looks for a cancel, so episodes in flight stop sending model calls
 
 
-def _concurrency(body):
-    """A run request's own "concurrency" (episodes at a time), or None for the default."""
-    value = (body or {}).get("concurrency")
-    if value is None:
-        return None
-    require(type(value) is int and 1 <= value <= MAX_CONCURRENCY, "VALIDATION_FAILED",
-            f"Cases at a time must be 1 to {MAX_CONCURRENCY}")
+def _parallel(body):
+    """A run request's "parallel": cases at a time per model, in fives (1 = 5, 2 = 10). A whole number 1 to
+    MAX_PARALLEL; 1 when not given."""
+    value = (body or {}).get("parallel", 1)
+    require(type(value) is int and 1 <= value <= MAX_PARALLEL, "VALIDATION_FAILED",
+            f"Cases at a time must be a whole number from 1 to {MAX_PARALLEL} (1 means {PARALLEL_STEP} cases at a "
+            f"time per model, {MAX_PARALLEL} means {MAX_CONCURRENCY})")
     return value
 
 
 def episode_concurrency(run):
-    """How many of one run's episodes play at once: the run's own figure when it was started with one, else
-    ANVIL_RLGYM_EPISODE_CONCURRENCY, else 5. Models started together are separate runs, so each model has its own.
+    """How many of one run's episodes play at once: the run's own figure (its "parallel" x 5, stored as
+    "concurrency" when it was started), else, for a run started before the field, ANVIL_RLGYM_EPISODE_CONCURRENCY,
+    else 5. Models started together are separate runs, so each model has its own.
     Every episode in flight has its own environment instance and clock, database connection, judge clients and
     ledger entries; the approval's caps are reserved under a row lock on every call, so concurrent episodes can
     never cross them together. Concurrency never changes how an episode is graded or scored."""
@@ -1456,6 +1462,8 @@ def run_choices(ctx, project):
         "suites": suites,
         "mock_models": MOCK_CHOICES,
         "max_attempts": MAX_ATTEMPTS,
+        "max_parallel": MAX_PARALLEL,
+        "parallel_step": PARALLEL_STEP,
         "live_models": [
             {"key": f"{m['system_id']}@{m['version']}", "system_id": m["system_id"], "version": m["version"],
              "label": f"{m['name']} · {m['provider']} {m['model_id']} · version {m['version']}",
@@ -1565,6 +1573,7 @@ def preview_set(ctx, project, body):
     _admin(ctx)
     require(isinstance(body, dict), "VALIDATION_FAILED", "A run request is required")
     attempts = _attempts(body)
+    parallel = _parallel(body)
     limit = _price_limit(body)
     members = _members(body)
     pins = _run_pins(ctx, project, body)
@@ -1620,6 +1629,8 @@ def preview_set(ctx, project, body):
     summary = {
         "suite_version_id": pins["suite_version_id"],
         "attempts": attempts,
+        "parallel": parallel,
+        "cases_at_a_time": parallel * PARALLEL_STEP,
         "price_limit_usd": None if limit is None else f"{limit:.2f}",
         "models": [{k: row[k] for k in ("key", "label", "paid", "episodes", "judge", "estimate")}
                    | ({"confirm": row["confirm"], "limits": row.get("limits"),
@@ -1643,7 +1654,6 @@ def start_set(ctx, project, body):
     own approval and confirmation (G1); nothing paid starts on a changed or unconfirmed check."""
     from uuid import uuid4
 
-    _concurrency(body)
     seen = preview_set(ctx, project, body)
     require(not seen["blockers"], "ADMISSION_REFUSED",
             "This run cannot start: " + "; ".join(seen["blockers"]), blockers=seen["blockers"])
@@ -1664,8 +1674,7 @@ def start_set(ctx, project, body):
     started = []
     for member, row in zip(_members(body), seen["models"], strict=True):
         request = {"suite_version_id": seen["suite_version_id"], "attempts": seen["attempts"]}
-        if body.get("concurrency") is not None:
-            request["concurrency"] = body["concurrency"]
+        request["parallel"] = seen["parallel"]
         if "mock" in member:
             request.update(model="mock", mock=member["mock"])
         else:

@@ -63,8 +63,9 @@ class MockProvider:
     """A mock provider: answers each turn after `latency` seconds. It counts calls in flight, and can refuse the first
     `refuse` calls with 429 (rate limited) or hold every call while `gate` is closed."""
 
-    def __init__(self, latency=0.0, refuse=0):
+    def __init__(self, latency=0.0, refuse=0, failures=()):
         self.latency, self.refuse = latency, refuse
+        self.failures = list(failures)  # errors to answer with, in order, before answering normally
         self.lock = threading.Lock()
         self.in_flight = self.most = self.calls = self.refused = 0
         self.sent_at = []
@@ -76,6 +77,9 @@ class MockProvider:
             if self.refused < self.refuse:
                 self.refused += 1
                 raise GymError("LIVE_REFUSED", "rate limited", {"status": 429})
+            if self.failures:
+                self.refused += 1
+                raise self.failures.pop(0)
             self.calls += 1
             self.in_flight += 1
             self.most = max(self.most, self.in_flight)
@@ -384,3 +388,94 @@ def test_timing_table(owner, ws, stand_ins):
         _, provider, seconds = _timed(owner, ws, stand_ins, concurrency=concurrency, cases=25, latency=0.2)
         print(f"\nTIMING concurrency={concurrency} episodes=25 turns={TURNS} latency=0.2s "
               f"wall={seconds:.2f}s most_in_flight={provider.most}")
+
+
+# ---- Retries (owner, 2 Jan 2027: "add the retry with parallel cases") ------------------------------------------------
+
+
+def _answered(status, retry_after=None):
+    return GymError("LIVE_REFUSED", f"Provider answered {status}",
+                    {"status": status, **({"retry_after_s": retry_after} if retry_after is not None else {})})
+
+
+@pytest.fixture
+def quick_backoff(monkeypatch):
+    monkeypatch.setattr(pacing, "BACKOFF_S", (0.01, 0.01, 0.01))
+
+
+def _one_case(owner, ws, stand_ins, provider):
+    approval = seed_approval(owner, ws, per_run=100, total=100, model="claude-test")
+    run = seed_v4_run(owner, ws, approval, cases=1, concurrency=1)
+    suite_runs.play_run(run, stand_ins.factory, gateway=provider)
+    return run, episodes(owner, run)[0]
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_a_500_then_an_answer_keeps_the_episode_and_records_the_retry(owner, ws, stand_ins):
+    provider = MockProvider(failures=[_answered(500)])
+    run, episode = _one_case(owner, ws, stand_ins, provider)
+    assert episode["state"] == "played" and provider.calls == TURNS  # the conversation was not replayed
+    assert episode["efficiency"]["provider_retries"] == 1 and episode["efficiency"]["model_turns"] == TURNS
+    assert episode["observation"]["provider_retries"]["by_status"] == {"500": 1}
+    calls = ledger(owner, run)
+    retried = [c for c in calls if "provider answered 500" in (c["note"] or "")]
+    assert len(retried) == 1 and retried[0]["status"] == "error" and Decimal(str(retried[0]["cost_usd"])) == 0
+    assert sum(1 for c in calls if c["status"] == "ok") == TURNS and open_holds(owner, run) == 0
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_three_500s_then_an_answer_still_plays(owner, ws, stand_ins):
+    _, episode = _one_case(owner, ws, stand_ins, MockProvider(failures=[_answered(500)] * 3))
+    assert episode["state"] == "played" and episode["efficiency"]["provider_retries"] == 3
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_a_500_after_three_retries_errors_the_episode_as_today(owner, ws, stand_ins):
+    run, episode = _one_case(owner, ws, stand_ins, MockProvider(failures=[_answered(500)] * 4))
+    assert episode["state"] == "errored"
+    assert episode["error"] == {"cause": "harness_error", "counted": False,
+                                "message": "Provider answered 500 (after 3 retries)"}
+    calls = ledger(owner, run)
+    assert sum(1 for c in calls if "provider answered 500" in (c["note"] or "")) == 3
+    assert all(Decimal(str(c["cost_usd"])) == 0 for c in calls) and open_holds(owner, run) == 0
+
+
+def test_a_429_with_retry_after_waits_as_asked(owner, ws, stand_ins):
+    _, episode = _one_case(owner, ws, stand_ins, MockProvider(failures=[_answered(429, retry_after=0.3)]))
+    assert episode["state"] == "played"
+    assert episode["observation"]["provider_retries"]["retries"] == [
+        {"status": 429, "waited_s": 0.3, "retry_after": True}]
+    assert episode["efficiency"]["pacing_wait_ms"] >= 250  # the wait is in the episode's time, beside it
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_a_judge_call_is_sent_again_after_a_server_error(owner, ws, monkeypatch):
+    from anvil.rlgym.judge import providers
+    from anvil.rlgym.suite_runs import live
+
+    approval = seed_approval(owner, ws, per_run=100, total=100, model="claude-judge")
+    monkeypatch.setenv("ANVIL_LIVE_PROVIDERS_ENABLED", "true")
+    monkeypatch.setattr(providers, "configured_judges",
+                        lambda: {"anthropic": {"model": "claude-judge", "key_set": True}})
+
+    class Judge:
+        def __init__(self):
+            self.calls, self.last_usage = 0, {}
+
+        def complete(self, system, user):
+            self.calls += 1
+            if self.calls == 1:
+                raise providers._provider_failure("Anthropic judge", 503, "overloaded", "try again")
+            self.last_usage = {"judge_tokens_in": 10, "judge_tokens_out": 5}
+            return "verdict"
+
+    run_id, episode_id = str(uuid.uuid4()), str(uuid.uuid4())
+    gate = live.JudgeGate({"family": "anthropic", "provider": "anthropic", "model": "claude-judge",
+                           "approval_id": approval["id"]}, ws, run_id, {"episode_id": episode_id})
+    gate._inner = judge = Judge()
+    assert gate.complete("system", "user") == "verdict" and judge.calls == 2
+    rows = owner.execute("SELECT status, cost_usd, note, episode_id FROM systems.live_calls WHERE run_id=%s ORDER BY at",
+                         (run_id,)).fetchall()
+    assert [r["status"] for r in rows] == ["error", "ok"]
+    assert "judge retry: provider answered 503" in rows[0]["note"] and Decimal(str(rows[0]["cost_usd"])) == 0
+    assert all(r["episode_id"] == episode_id for r in rows)

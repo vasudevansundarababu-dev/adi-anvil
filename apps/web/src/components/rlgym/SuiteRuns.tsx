@@ -22,6 +22,7 @@ export type Scores = { cases_graded: number; counted: number; passed: number; so
 export type Run = {
   id: string; number: number; suite_version_id: string; suite_version?: number; state: string; attempts: number;
   agent: { model?: string; model_id?: string; mode?: string; live?: unknown; name?: string; label?: string;
+    parallel?: number; concurrency?: number;
     run_set?: { id: string; name?: string; models: string[]; price_limit_usd: string | null; total_max_usd: string } };
   progress?: { done?: number; total?: number | null; stage?: string; error?: string }; started_by_name: string;
   created_at: string; scores?: Scores | null;
@@ -265,6 +266,9 @@ export function SuiteRunPage({ run }: { run: string }) {
         <table><tbody>
           <tr><th scope="row">Suite version</th><td>{r.suite_version ?? '—'}</td></tr>
           <tr><th scope="row">Attempts</th><td>{r.attempts}</td></tr>
+          <tr><th scope="row">Cases at a time</th><td>{r.agent.parallel
+            ? `${r.agent.parallel} (${r.agent.concurrency ?? r.agent.parallel * 5} cases at a time for this model)`
+            : '— (started before this setting)'}</td></tr>
           <tr><th scope="row">Started</th><td>{r.started_by_name} · {when(r.created_at)}</td></tr>
           {set && <tr><th scope="row">Started with</th><td>{set.models.join(', ')} · price limit
             ${set.price_limit_usd} · most it may cost ${set.total_max_usd}</td></tr>}
