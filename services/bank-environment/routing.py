@@ -102,3 +102,45 @@ def route_for(mapping, entities):
 
 def scope_field(name):
     return _SCOPED_BY.get(name, "case_id")
+
+
+def record_collection(tool_id, route):
+    """Decision #109: the collection a bank read's records carry, as the readers name it: a curated Fineract read its
+    tool's noun (`documents.list` -> documents), a Data Table or satellite read its table. None for the others (their
+    collections are the environment's own, or they return no records)."""
+    if route is None or route[0] != "GET" or route[1] is not None:
+        return None
+    target = route[2]
+    if isinstance(target, dict):
+        return tool_id.split(".", 1)[0]
+    if isinstance(target, tuple):
+        return target[0]
+    return None
+
+
+def record_source(route):
+    """The table a bank read's records are rows of: a curated read's first table, a Data Table, a satellite table."""
+    target = route[2] if route else None
+    if isinstance(target, dict):
+        return target["tables"].split(" ; ")[0]
+    if isinstance(target, tuple) and len(target) == 2:
+        return f"public.{target[0]}"
+    if isinstance(target, tuple) and len(target) == 3:
+        return f"{target[1]}.{target[0]}"
+    return None
+
+
+def output_properties(schema):
+    properties = (schema or {}).get("properties", {})
+    return properties.get("items", {}).get("items", {}).get("properties", properties)
+
+
+def record_key(output_schema, route):
+    """Decision #109: the output field that holds a record's own id, the `id` column of the table its records are rows
+    of (an existing natural id, never a made-up one). None when the read declares no such field."""
+    source = record_source(route)
+    if source is None:
+        return None
+    names = [name for name, field in output_properties(output_schema).items()
+             if field.get("x-source") == f"{source}.id"]
+    return names[0] if len(names) == 1 else None

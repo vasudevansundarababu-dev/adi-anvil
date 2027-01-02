@@ -306,7 +306,9 @@ class BankReads:
 
     def addresses_for(self, client):
         rows = self.api.get(f"/client/{client['id']}/addresses")
-        return [{**row, "address_line_1": row.get("addressLine1"), "postal_code": row.get("postalCode"),
+        # Decision #109: Fineract names a client address's own id addressId; m_address.id is that id.
+        return [{**row, "id": row.get("id", row.get("addressId")),
+                 "address_line_1": row.get("addressLine1"), "postal_code": row.get("postalCode"),
                  "country_id": row.get("countryName", row.get("countryId")),
                  "state_province_id": row.get("stateName", row.get("stateProvinceId")),
                  "address_type_id": row.get("addressType", row.get("addressTypeId"))}

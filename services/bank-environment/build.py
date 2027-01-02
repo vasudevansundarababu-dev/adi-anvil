@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from routing import RULE_RUN, read_mapping, tool_route
+from routing import RULE_RUN, output_properties, read_mapping, record_collection, record_key, tool_route
 
 HERE = Path(__file__).resolve().parent
 PYTHON_IMAGE = "sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e"
@@ -110,15 +110,56 @@ def build(studio, schema, tag):
     return {**receipt, "receipt_sha256": content_sha256(receipt)}
 
 
+def _field_type(schema):
+    kind = {"date": "date", "date-time": "datetime"}.get(schema.get("format"), schema.get("type"))
+    return kind if kind in {"string", "integer", "number", "boolean", "date", "datetime"} else "json"
+
+
+def record_collections(operations, routes, collections):
+    """Decision #109: give the collection of each bank read its key, so a record can be cited by it. The key is the
+    field holding the id column of the table the records are rows of (routing.record_key), the first read's name for it;
+    a later read that names the same column otherwise also serves it under the key's name. A collection the schema
+    already declares keeps its own key; a read with no id field adds nothing."""
+    declared = {row["name"] for row in collections}
+    found = {}
+    for operation in operations:
+        route = routes.get(operation["tool_id"])
+        name = record_collection(operation["tool_id"], route) if operation["effect"] == "read" else None
+        own = record_key(operation["output_schema"], route) if name else None
+        if own is None or name in declared:
+            continue
+        entry = found.setdefault(name, {"name": name, "primary_key": [own], "fields": {}})
+        properties = output_properties(operation["output_schema"])
+        key = entry["primary_key"][0]
+        if key != own:
+            operation["output_schema"] = with_key(operation["output_schema"], key, own)
+            properties = output_properties(operation["output_schema"])
+        for field, schema in properties.items():
+            if field.startswith("truth_") or schema.get("visibility") in {"private_reference", "private_rubric"}:
+                continue
+            entry["fields"].setdefault(field, {"name": field, "type": _field_type(schema)})
+    for entry in found.values():
+        collections.append({**entry, "fields": list(entry["fields"].values())})
+
+
+def with_key(output_schema, key, own):
+    """The output schema with `key` beside `own`: the same source column, under the collection's key name."""
+    schema = json.loads(json.dumps(output_schema))
+    properties = output_properties(schema)
+    properties[key] = dict(properties[own])
+    return schema
+
+
 def catalog_spec(studio, schema, version=1):
     """Record only operations whose mapped routes the image can serve."""
     catalog = json.loads((studio / f"curated.v{version}.json").read_bytes())
     definitions = json.loads((studio / "environment-schema.json").read_bytes())["entities"]
     entities = {entity["table"]: entity for entity in definitions}
     mapping = read_mapping(schema / "tool-api-mapping.csv")
-    operations, used = [], {"case"}
+    operations, used, routes = [], {"case"}, {}
     for tool in catalog["tools"]:
         route = tool_route(tool, mapping, entities)
+        routes[tool["tool_id"]] = route
         if route is None:
             if catalog.get("project_scoped_reads"):
                 raise ValueError(f"No case-scoped route for {tool['tool_id']}")
@@ -154,6 +195,7 @@ def catalog_spec(studio, schema, version=1):
             collections.append(collection)
             operation["collections"] = [collection["name"]]
             projections.append(projection)
+    record_collections(operations, routes, collections)
     if query is not None:
         # The scoped form view identifies the owning savings account by its external reference.
         model = json.loads((studio.parents[3] / "simulator/src/adi_simulator/domain_models"

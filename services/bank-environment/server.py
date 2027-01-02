@@ -21,7 +21,8 @@ from content_hash import content_sha256
 from fineract import Fineract, check_gl
 from query_views import fact_records, library_rows, run_query, schema_for
 from reads import BankReads, Refused
-from routing import RULE_RUN, read_mapping, scope_field, tool_route
+from routing import (RULE_RUN, output_properties, read_mapping, record_collection, record_key, scope_field,
+                     tool_route)
 
 PAGE_SIZE = 50
 ROOT = Path("/run/bank")
@@ -403,16 +404,53 @@ class Bank:
         schema = tool["output_schema"]
         method, name, route = binding
         references = set()
+        keys = self.record_keys(tool, binding)
         if (self.read_scope is not None and self.catalog_document.get("project_scoped_reads")
                 and method == "GET" and (isinstance(route, (dict, tuple)) or name)):
-            scoped = self.scoped_output(schema, collection=name, derived_scope=tool.get("derived_scope"))
-            schema = self.scoped_output(schema, collection=name, derived_scope=tool.get("derived_scope"),
-                                        references=True)
+            scoped = self.with_fields(
+                self.scoped_output(schema, collection=name, derived_scope=tool.get("derived_scope")), keys)
+            schema = self.with_fields(
+                self.scoped_output(schema, collection=name, derived_scope=tool.get("derived_scope"), references=True),
+                keys)
             references = set(self.output_fields(schema)) - set(self.output_fields(scoped))
         else:
             self.require_tool_scope(tool, binding)
+            schema = self.with_fields(schema, keys)
         result = self.serve(operation, tool, binding, schema, arguments)
         return self.case_references(result, references) if references else result
+
+    def record_keys(self, tool, binding):
+        """Decision #109: {field: definition} for the key the environment's schema declares for the collection of this
+        bank read's records. The key is served beside the fields the read scope allows (it is the row's own id and
+        opens no other read), so every record can be cited by it. A read whose own name for the id column differs
+        serves it under the key's name too. {} for a spec that declares no key for the collection (older specs)."""
+        collection = record_collection(tool["tool_id"], binding)
+        if collection is None:
+            return {}
+        declared = next((row for row in ((self.spec or {}).get("schema") or {}).get("collections", [])
+                         if row.get("name") == collection), None)
+        if declared is None:
+            return {}
+        properties = output_properties(tool["output_schema"])
+        own = record_key(tool["output_schema"], binding)
+        keys = {}
+        for key in declared.get("primary_key") or ():
+            if key in properties:
+                keys[key] = properties[key]
+            elif own is not None:
+                keys[key] = properties[own]
+        return keys
+
+    @staticmethod
+    def with_fields(schema, fields):
+        if not fields:
+            return schema
+        properties = schema.get("properties", {})
+        items = properties.get("items")
+        if items is not None and "items" in items:
+            return {**schema, "properties": {**properties, "items": {
+                **items, "items": Bank.with_fields(items["items"], fields)}}}
+        return {**schema, "properties": {**properties, **fields}}
 
     @staticmethod
     def output_fields(schema):

@@ -133,7 +133,7 @@ def service(tmp_path, monkeypatch):
         sys.modules.update(saved)
 
 
-def episode(server, kind, read_scope=READ_SCOPE):
+def episode(server, kind, read_scope=READ_SCOPE, collections=None):
     tenant = Tenant(kind)
     parties = list(tenant.clients)
     bank = server.Bank({"catalog_id": "synthetic-bank@1", "catalog_version": 5, "fineract_url": "http://tenant",
@@ -156,7 +156,8 @@ def episode(server, kind, read_scope=READ_SCOPE):
                            "input_schema": {"type": "object", "additionalProperties": False,
                                             "properties": {p["name"]: p["schema"] for p in params},
                                             "required": [p["name"] for p in params if p.get("required")]}})
-    spec = {"deployment": {"engine_id": server.ENGINE_ID}, "operations": operations}
+    spec = {"deployment": {"engine_id": server.ENGINE_ID}, "operations": operations,
+            **({"schema": {"collections": collections}} if collections is not None else {})}
     body = {"subject": {"collection": "case", "id_field": "case_id", "id": tenant.application}, "collections": {}}
     digest = server.content_sha256
     reset = bank.reset({"environment_spec": {"body": spec, "sha256": digest(spec)},
