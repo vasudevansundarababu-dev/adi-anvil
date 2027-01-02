@@ -43,6 +43,7 @@ tests/unit/test_req_g03_dataset_split.py
 tests/unit/test_scoped_query_proof.py
 tests/unit/test_zen_grading_bank_revision.py
 tests/unit/test_bank_environment_case_parties.py
+tests/unit/test_bank_business_check.py
 tests/unit/test_collection_keys_unit.py
 
 # suites
@@ -79,6 +80,7 @@ tests/unit/test_zen_grading_derived.py
 tests/unit/test_zen_grading_script_facts.py
 tests/unit/test_zen_grading_unit.py
 tests/unit/test_zen_trace_grade_hook_unit.py
+tests/unit/test_compiled_step_order.py
 tests/unit/test_zen_trace_grade_unit.py
 tests/unit/test_answers_in_force_unit.py
 tests/unit/test_citation_grading_unit.py

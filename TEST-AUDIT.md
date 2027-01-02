@@ -33,7 +33,7 @@ coordinator's run (see failures), so its files show 0 tests.
 - Runner: `scripts/core-regression.sh [pytest args]`. It uses `services/backend/.venv/bin/python` (override with
   `PYTHON=`), adds `ZEN_PATH=` to `PYTHONPATH` if `zen_engine` is not installed in the venv, points every database
   URL at a closed port, and turns live providers and real email off. No database, stack or model calls.
-- 81 files are run (71 on 1 Jan, plus the 10 added on 2 Jan). 12 further core files skip entirely without a scratch PostgreSQL or the running stack
+- 83 files are run (71 on 1 Jan, plus the 10 added on 2 Jan, plus the 2 K2 files `test_compiled_step_order` and `test_bank_business_check`). 12 further core files skip entirely without a scratch PostgreSQL or the running stack
   (`M4_GYM_SCRATCH_ADMIN_URL`, `E017_DB`, `M6_*` and similar); they are listed as comments at the end of the list and
   marked `db` below. Run them with their scratch variables when a change touches their area.
 

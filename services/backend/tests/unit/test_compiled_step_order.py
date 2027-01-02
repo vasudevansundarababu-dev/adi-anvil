@@ -265,3 +265,25 @@ def test_right_decision_from_answer_needs_exactly_one_decision():
     assert step_order.right_decision_from_answer(template, "k", {"rules": []}) is None
     assert step_order.right_decision_from_reference(template, {"exemplar": {"decision": {"name": "b"}}}) == "b"
     assert step_order.right_decision_from_reference(template, {"exemplar": {"decision": None}}) is None
+
+
+@pytest.mark.parametrize("where", ["rules", "template", None])
+def test_a_compiled_template_with_the_marker_switches_per_step_order_on(where):
+    """Decision #123: the exact key and value the RL Gym reads from a compiled template (top level of `rules`, else
+    of `template`). Studio emits it and Authoring's handoff carries it; without it order grading is unchanged."""
+    compiled = {
+        "template": {"steps": [step("Intake"), step("Finish", "Intake", finishing=True, result_kind="decision")]},
+        "rules": {"steps": [], "decisions": [{"name": "complete"}]},
+    }
+    if where:
+        compiled[where]["order_grading"] = "per_step"
+    template = service.grading_template(compiled)
+    assert step_order.enabled(template) is (where is not None)
+    transcript = {"finished": True, "plan_actions": [event("step", "Intake"), event("step", "Finish")]}
+    procedure, order = step_order.for_episode(template, "standard", transcript, "complete")
+    if where:
+        assert template["order_grading"] == "per_step"
+        assert order == {"Intake": [], "Finish": []}
+    else:
+        assert "order_grading" not in template
+        assert (procedure, order) == (template, None)
