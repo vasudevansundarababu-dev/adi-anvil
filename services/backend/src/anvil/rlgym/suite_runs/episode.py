@@ -293,9 +293,18 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
         transcript["episode_id"] = episode_id
         transcript["rule_traces"] = service.traces()
         transcript["refused_rule_calls"] = session.refused_rule_calls
+        # Decision #114.3: the case's party ids as the agent saw them, so the grader matches either id.
+        transcript["party_aliases"] = service.party_aliases()
     reasons.seal(transcript)
     if case_records is not None:
         transcript["scoped_case_records"] = case_records
+    if "read_scope" in block:
+        # Decision #115: the read scope the agent worked under, so the grader leaves out rows it could not read.
+        from anvil.rlgym.zen_grading import read_scope
+
+        transcript["read_scope"] = {"paths": sorted(block["read_scope"]),
+                                    "served_fields": read_scope.served_fields(spec.get("operations"),
+                                                                              block["read_scope"])}
     transcript["end_snapshot"] = session.end_state()
     if block.get("clock"):
         transcript["assignment_clock"] = block["clock"]

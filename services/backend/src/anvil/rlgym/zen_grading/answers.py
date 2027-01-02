@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 from anvil.config import ROOT
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.zen_grading import action_map, compiler, facts, grader
+from anvil.rlgym.zen_grading import action_map, compiler, facts, grader, party_roles
 from anvil.rlgym.zen_grading import predicate as P
 
 SCHEMA = "adi.case-answer.v1"
@@ -27,7 +27,7 @@ PARTY_ROLES = {
     "beneficial_owner",
     "business",
 }
-ROLE_ALIASES = {"primary": "applicant", "joint": "joint_owner"}
+ROLE_ALIASES = party_roles.ROLE_ALIASES
 
 
 class CaseBatch(list):

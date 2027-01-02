@@ -13,13 +13,11 @@ from starlette.concurrency import run_in_threadpool
 from anvil.rlgym.catalog import rule_studio_zen
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
-from anvil.rlgym.zen_grading import compiler
+from anvil.rlgym.zen_grading import compiler, party_roles
+from anvil.rlgym.zen_grading.party_roles import PARTY_ROLES
 
 ROUTE = "/rule.run"
 RULE_KEY = re.compile(r"[^@\s]+@[0-9]+")
-PARTY_ROLES = frozenset(
-    {"applicant", "joint_owner", "custodian", "minor", "beneficial_owner", "business", "case"}
-)
 RESULTS = {
     "satisfied": "pass",
     "not_satisfied": "fail",
@@ -84,7 +82,7 @@ class RuleService:
 
     def __init__(
         self, episode_id, pins, nodes, *, rule_status_inputs=None, episode_facts=(), invoke=None,
-        input_types=None, party_aliases=None,
+        input_types=None, party_aliases=None, input_values=None,
     ):
         if not isinstance(episode_id, str) or not episode_id.strip():
             raise ValueError("An episode id is required.")
@@ -108,6 +106,9 @@ class RuleService:
         self._invoke = invoke
         # Decision #106: fact types, only to say which values a refused request gave in the wrong type.
         self._input_types = dict(input_types or {})
+        # Decision #114.1: each fact's allowed values, so `party_role` reaches a table in the table's own words.
+        self._input_values = {name: tuple(values) for name, values in (input_values or {}).items()
+                              if isinstance(values, (list, tuple))}
         # Decision #106: the case's own parties, the id the agent sees (external) -> the id the case answer uses. A
         # call on either id of the same party of this case is recorded under the answer's id; nothing else maps.
         self._party_aliases = {}
@@ -122,6 +123,10 @@ class RuleService:
             seen: str(native) for seen, native in (aliases or {}).items()
             if isinstance(seen, str) and seen and native is not None and str(native) != seen
         }
+
+    def party_aliases(self):
+        """{id the agent sees: id in the case answer} for this case's parties (sealed with the episode, #114.3)."""
+        return dict(self._party_aliases)
 
     def traces(self):
         """Return a detached copy, indexed by evaluation id, for the episode owner."""
@@ -168,7 +173,7 @@ class RuleService:
             or not party["id"].strip()
         ):
             problems.append('party must be {"id": <the party\'s id in the case>, "role": <role>}')
-        elif not isinstance(party["role"], str) or party["role"] not in PARTY_ROLES:
+        elif not isinstance(party["role"], str) or party_roles.canonical(party["role"]) not in PARTY_ROLES:
             problems.append("party role must be one of " + ", ".join(sorted(PARTY_ROLES)))
         if not isinstance(inputs, dict):
             problems.append("inputs must be an object of fact: value")
@@ -179,7 +184,8 @@ class RuleService:
         filled = fields & (self._rule_status_inputs.keys() | self._episode_facts)
         unknown = inputs.keys() - fields
         engine = inputs.keys() & (self._rule_status_inputs.keys() | self._episode_facts)
-        role_clash = "party_role" in inputs and inputs["party_role"] != party["role"]
+        # Decision #114.1: the party's role in either name (the case's own, or the RL Gym's) is the same role.
+        role_clash = "party_role" in inputs and not party_roles.same(inputs["party_role"], party["role"])
         if unknown or engine or role_clash:
             return _bad_inputs(
                 _named(f"inputs {key} does not take", unknown),
@@ -193,7 +199,7 @@ class RuleService:
         except (ValueError, TypeError, OverflowError, AttributeError, RecursionError):
             return _bad_inputs("input values must be JSON values (no NaN or infinity)",
                                _named("values of the wrong type", self._wrong_types(inputs)))
-        party = {"id": self._party_aliases.get(party["id"], party["id"]), "role": party["role"]}
+        party = {"id": self._party_aliases.get(party["id"], party["id"]), "role": party_roles.canonical(party["role"])}
         with self._lock:
             return self._evaluate(step, key, party, inputs, fields, digest, node)
 
@@ -214,7 +220,7 @@ class RuleService:
     def _evaluate(self, step, key, party, inputs, fields, digest, node):
         effective = deepcopy(inputs)
         if "party_role" in fields:
-            effective["party_role"] = party["role"]
+            effective["party_role"] = party_roles.table_value(party["role"], self._input_values.get("party_role"))
         for fact in fields & self._rule_status_inputs.keys():
             effective[fact] = self._status_input(self._rule_status_inputs[fact], party)
 
