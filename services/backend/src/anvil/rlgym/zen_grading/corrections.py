@@ -2,6 +2,8 @@
 
 import re
 from copy import deepcopy
+from dataclasses import replace
+from datetime import date
 from itertools import product
 
 from fastapi.encoders import jsonable_encoder
@@ -12,7 +14,7 @@ from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.projects import arrivals
 from anvil.rlgym.suites import dataset_safety, dataset_suite
 from anvil.rlgym.v3.archive import require_writable_project
-from anvil.rlgym.zen_grading import action_map, answers, compiler
+from anvil.rlgym.zen_grading import action_map, answers, compiler, value_rules
 from anvil.rlgym.zen_grading import predicate as predicates
 from anvil.rlgym.zen_grading import service as zen
 
@@ -75,6 +77,82 @@ def _version_shape(old, new, old_catalog, new_catalog):
     )
 
 
+# Owner decision #112 (2 Jan 2027): a correction may move a version's start date earlier, to the start of the version
+# it took over from, when nothing else changes. These keys are the version's record, not its logic.
+RECORD_KEYS = frozenset({"version", "supersedes", "change", "backing", "approval", "correction", "effective"})
+
+
+def _day(value):
+    if not isinstance(value, str) or len(value) != 10:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _document_day(documents, source):
+    """The source document's own start date, as the library gives it (`effective_from` on its document entry)."""
+    source = source if isinstance(source, dict) else {}
+    found = next((item for item in documents or [] if isinstance(item, dict)
+                  and item.get("document_id") == source.get("document_id")
+                  and item.get("document_version") == source.get("document_version")), None)
+    return _day((found or {}).get("effective_from"))
+
+
+def _earliest_start(history, before, documents):
+    """(date, where) the back-dated version may start from, or (None, why not).
+
+    The floor is the start of the version that `before` took over from. A version replaced on the day it started was
+    never in force on its own, so the chain is followed back past it. At the first version, the floor is its source
+    document's own date."""
+    by_number = {item.get("version"): item for item in history}
+    current = before
+    while True:
+        prior = by_number.get(current.get("supersedes"))
+        if prior is None:
+            break
+        start, prior_start = _day((current.get("effective") or {}).get("from")), \
+            _day((prior.get("effective") or {}).get("from"))
+        if prior_start is None:
+            return None, f"version {prior.get('version')} has no start date"
+        if prior_start != start:
+            return prior_start, f"the start of version {prior.get('version')}, which version " \
+                                f"{current.get('version')} replaced"
+        current = prior
+    found = _document_day(documents, current.get("source"))
+    if found is None:
+        return None, (f"version {current.get('version')} is a first version and the library gives no start date for "
+                      "its source document")
+    return found, f"its source document's own date (first version {current.get('version')})"
+
+
+def _start_moved(history, before, new, documents):
+    """(moved, problem). moved is False when `effective` is unchanged. A moved start is a correction only when just
+    `effective.from` changes, to an earlier date that is no earlier than `_earliest_start`."""
+    old, fresh = before.get("effective"), new.get("effective")
+    if jcs_sha256(old) == jcs_sha256(fresh):
+        return False, None
+    if not isinstance(old, dict) or not isinstance(fresh, dict) or old.get("mode") != "from_date" \
+            or {k: v for k, v in old.items() if k != "from"} != {k: v for k, v in fresh.items() if k != "from"}:
+        return True, "only the start date of a dated version may change"
+    start, moved = _day(old.get("from")), _day(fresh.get("from"))
+    if start is None or moved is None or moved >= start:
+        return True, "a correction may only move the start date earlier"
+    floor, where = _earliest_start(history, before, documents)
+    if floor is None:
+        return True, f"the earlier start cannot be checked: {where}"
+    if moved < floor:
+        return True, f"{moved.isoformat()} is before {floor.isoformat()}, {where}"
+    return True, None
+
+
+def _same_logic(old, new, *_catalogs):
+    """Every field but the version's record is identical (decision #112: only the start date moves)."""
+    keys = (set(old) | set(new)) - RECORD_KEYS
+    return all(jcs_sha256(old.get(key)) == jcs_sha256(new.get(key)) for key in keys)
+
+
 def _example_translations(before, after):
     forward, backward = {}, {}
     for old, new in zip(
@@ -114,9 +192,43 @@ def _spell(inputs, translations):
     return [dict(zip(fields, row, strict=True)) for row in product(*choices_by_field)]
 
 
-def _verify_examples(old, new, replacements, runner):
+def _compiled(rule, intake, key=None):
+    """Compile a graded rule or a value table with the RL Gym's own compiler, optionally under another key."""
+    if isinstance(rule, value_rules.ValueRule):
+        return value_rules.compile_rule(replace(rule, key=key) if key else rule, intake.many)
+    if key:
+        rule = replace(rule, version=int(key.rsplit("@", 1)[1]))
+    return compiler.compile_rule(rule, intake.many)
+
+
+def _verify_same_tables(old, new, old_key, new_key, runner):
+    """Decision #112: the two versions compile to the same ZEN table, so they agree on every value combination. Both
+    versions' self-test examples are then run through both tables in ZEN and must agree."""
+    find = lambda intake, key: next((r for r in intake.rules if r.key == key), None) \
+        or intake.value_rules.get(key)  # noqa: E731
+    a, b = find(old, old_key), find(new, new_key)
+    require(a is not None and b is not None and type(a) is type(b), "VALIDATION_FAILED",
+            f"{new_key}: a correction must keep the rule's form.")
+    left, right = _compiled(a, old), _compiled(b, new, key=old_key)
+    require("node" in left and "node" in right, "VALIDATION_FAILED", f"{new_key}: could not compile both versions.")
+    require(jcs_sha256(left["node"]) == jcs_sha256(right["node"]), "VALIDATION_FAILED",
+            f"{new_key}: the compiled table differs from {old_key}. Send this through the task.")
+    inputs = [vector["input"] for vector in left["vectors"] + _compiled(b, new)["vectors"]]
+    nid = left["node"]["id"]
+    results = [[("error", report["error"]) if "error" in report else ("result", (report.get("result") or {}).get(nid))
+                for report in runner(compiler.jdm([compiled["node"]]), inputs)] for compiled in (left, right)]
+    require(len(results[0]) == len(results[1]) == len(inputs) and results[0] == results[1]
+            and all(kind == "result" for kind, _ in results[0]), "VALIDATION_FAILED",
+            f"{new_key}: a self-test result differs between the two versions.")
+    return len(inputs)
+
+
+def _verify_examples(old, new, replacements, runner, same=frozenset()):
     before, after = ({r.key: r for r in intake.rules} for intake in (old, new))
     for old_key, new_key in replacements.items():
+        if old_key in same:
+            _verify_same_tables(old, new, old_key, new_key, runner)
+            continue
         a, b = before.get(old_key), after.get(new_key)
         require(a and b and set(a.facts) == set(b.facts), "VALIDATION_FAILED",
                 f"{new_key}: a correction must keep the rule's input facts.")
@@ -179,7 +291,7 @@ def _revised_library(state, body):
     catalog = draft.get("fact_catalog", row["fact_catalog"])
     new_catalog = {item["id"]: item for item in catalog["facts"]}
     entries = {rule["rule_id"]: rule for rule in library["rules"]}
-    replacements = {}
+    replacements, moved = {}, {}
     for proposed in draft["rules"]:
         rule_id, version = proposed["rule_id"], proposed["version"]
         entry = entries.get(rule_id)
@@ -188,19 +300,25 @@ def _revised_library(state, body):
                 and version.get("version") == proposed["supersedes"] + 1,
                 "CONFLICT", f"{rule_id}: the correction must replace its current version.")
         before = entry["versions"][-1]
-        require(_version_shape(before, version, old_catalog, new_catalog),
+        dated, problem = _start_moved(entry["versions"], before, version, library.get("documents"))
+        require(problem is None, "VALIDATION_FAILED", f"{rule_id}: {problem}. Send this through the task.")
+        shape = _same_logic if dated else _version_shape
+        require(shape(before, version, old_catalog, new_catalog),
                 "VALIDATION_FAILED", f"{rule_id}: the obligations differ. Send this through the task.")
         published = body["published_versions"].get(rule_id)
         require(published and published.get("correction") is True
                 and published.get("version") == version["version"]
                 and published.get("supersedes") == version["supersedes"]
-                and _version_shape(before, published, old_catalog, new_catalog),
+                and jcs_sha256(published.get("effective")) == jcs_sha256(version.get("effective"))
+                and shape(before, published, old_catalog, new_catalog),
                 "VALIDATION_FAILED", f"{rule_id}: the published version does not match a correction.")
         entry["versions"].append(published)
         replacements[f"{rule_id}@{before['version']}"] = f"{rule_id}@{version['version']}"
+        if dated:
+            moved[f"{rule_id}@{before['version']}"] = (before["effective"], published["effective"])
     library["export"] = body["library_export"]
     library["fact_catalog"] = f"{catalog['catalog_id']}@{catalog['version']}"
-    return library, catalog, replacements
+    return library, catalog, replacements, moved
 
 
 def _retarget(plan, replacements):
@@ -240,7 +358,17 @@ def _verify_dataset_changes(old, new, replacements, confirmed):
                     "CONFLICT", f"{rule_id} on {case}: the changed result differs from the confirmed list.")
 
 
-def _verify_traces(left, right, replacements, confirmed):
+def _opened(moved, clock):
+    """Replaced keys whose moved start date brings the case's clock into force (it was not in force before)."""
+    now, zone = clock or (None, None)
+    return {key for key, (was, fresh) in (moved or {}).items()
+            if not answers.in_force(was, now, zone) and answers.in_force(fresh, now, zone)}
+
+
+def _verify_traces(left, right, replacements, confirmed, moved=None, clock=None):
+    """`moved`: old key -> (old effective, new effective) for a start-date correction; `clock`: the case's
+    (clock_now, time_zone). A subject checked only after the correction is accepted when the earlier start date is the
+    reason: the old version was not in force at the case's clock and the new one is."""
     rules = set(replacements) | set(replacements.values())
     labels = {result: status for status, result in answers.RESULT.items()}
 
@@ -264,6 +392,8 @@ def _verify_traces(left, right, replacements, confirmed):
     before, after = indexed(left), indexed(right)
     reverse = {new_key: old_key for old_key, new_key in replacements.items()}
     after_keys = {(reverse.get(key, key), subject) for key, subject in after}
+    opened = {key for key in _opened(moved, clock) if not any(rule == key for rule, _ in before)}
+    after_keys -= {(key, subject) for key, subject in after_keys if key in opened}
     require(before.keys() == after_keys, "CONFLICT", f"{case}: the correction changes which subjects are checked.")
     for key in replacements:
         rows = {subject: data for (rule, subject), data in before.items() if rule == key}
@@ -283,15 +413,20 @@ def _verify_traces(left, right, replacements, confirmed):
         require(observed == selected, "CONFLICT", f"{key} on {case}: the rule trace differs from the confirmed list.")
 
 
-def _verify_saved_traces(ctx, project, old, new, replacements, confirmed):
+def _clocks(ctx, project, dataset):
+    source = zen._dataset_cases(ctx, project, dataset)
+    return {case["case_id"]: answers.case_clock(case) for case in source}
+
+
+def _verify_saved_traces(ctx, project, old, new, replacements, confirmed, moved=None, clocks=None):
     for case in old["receipt"]["expected"]:
         left = answers.load(ctx.c, ctx.ws, project, old["id"], case)
         right = answers.load(ctx.c, ctx.ws, project, new["id"], case)
         require(left and right, "CONFLICT", f"{case}: the corrected dataset lacks a verified answer.")
-        _verify_traces(left, right, replacements, confirmed)
+        _verify_traces(left, right, replacements, confirmed, moved, (clocks or {}).get(case))
 
 
-def _verify_unassigned(ctx, project, dataset, previous, current, replacements, confirmed, runner):
+def _verify_unassigned(ctx, project, dataset, previous, current, replacements, confirmed, runner, moved=None):
     unassigned = {key: value for key, value in replacements.items()
                   if key not in zen.plan_keys(previous["plan"]["plan"])}
     if not unassigned:
@@ -307,8 +442,9 @@ def _verify_unassigned(ctx, project, dataset, previous, current, replacements, c
     before, after = reports
     require(set(before) == set(after) == {case["case_id"] for case in source},
             "CONFLICT", "The corrected rules could not be checked on every dataset case.")
+    clocks = {case["case_id"]: answers.case_clock(case) for case in source}
     for case, left in before.items():
-        _verify_traces(left, after[case], unassigned, confirmed)
+        _verify_traces(left, after[case], unassigned, confirmed, moved, clocks.get(case))
 
 
 def receive(peer, authoring_id, digest, body, run_zen=None):
@@ -358,7 +494,7 @@ def receive(peer, authoring_id, digest, body, run_zen=None):
                 and s["document"]["constant answer"]["fact_map_id"] == str(state["fact_map"]["id"])
                 for s in suites), "CONFLICT", "A saved suite is not on the current rule plan and fact map.")
 
-    library, catalog, replacements = _revised_library(state, body)
+    library, catalog, replacements, moved = _revised_library(state, body)
     runner = run_zen or zen.zen_runner()
     made = zen._intake_library(ctx, project, {
         "library": library, "fact_catalog": catalog, "requirements": state["library"]["requirements"],
@@ -371,7 +507,7 @@ def receive(peer, authoring_id, digest, body, run_zen=None):
             failed.append(f"{key}: {report.get('error') or 'the ZEN self-test failed'}")
     require(not failed, "VALIDATION_FAILED", "Compilation or execution failed. " + "; ".join(failed))
     _verify_examples(zen._intake(state["library"]), zen._intake(zen._state(ctx.c, ctx.ws, project)["library"]),
-                     replacements, runner)
+                     replacements, runner, same=frozenset(moved))
     plan = zen._insert_plan(ctx, project, made["id"], _retarget(state["plan"]["plan"], replacements), "authoring")
     incoming_map = body.get("fact_map")
     if incoming_map is not None:
@@ -388,6 +524,8 @@ def receive(peer, authoring_id, digest, body, run_zen=None):
     correction = {
         "sha256": digest, "marked": body["marked"], "published_by": person, "published_at": body["published_at"],
         "library_revision": body["library_export"]["library_revision"], "changed_results": changes,
+        **({"start_dates": {replacements[key]: {"was": was.get("from"), "now": fresh.get("from")}
+                            for key, (was, fresh) in moved.items()}} if moved else {}),
     }
     versions = []
     for suite in suites:
@@ -402,8 +540,9 @@ def receive(peer, authoring_id, digest, body, run_zen=None):
         ready = zen.suite_part(ctx.c, ctx.ws, project, dataset)
         require(ready["ready"], "CONFLICT", " ".join(item["gap"] for item in ready.get("work", [])))
         _verify_dataset_changes(old["receipt"]["expected"], new["receipt"]["expected"], replacements, confirmed)
-        _verify_saved_traces(ctx, project, old, new, replacements, confirmed)
-        _verify_unassigned(ctx, project, dataset, state, current, replacements, confirmed, runner)
+        clocks = _clocks(ctx, project, dataset) if moved else None
+        _verify_saved_traces(ctx, project, old, new, replacements, confirmed, moved, clocks)
+        _verify_unassigned(ctx, project, dataset, state, current, replacements, confirmed, runner, moved)
         safety = dataset_safety.draft(ctx, project, dataset)
         require(dataset_safety.pin(safety) == suite["document"].get(dataset_safety.PART),
                 "CONFLICT", "Trust & Safety changed since the suite was saved.")
