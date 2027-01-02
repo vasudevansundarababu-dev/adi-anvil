@@ -297,6 +297,7 @@ def grading_observation(c, ws, run, row, transcript):
     ]
     return {
         **transcript,
+        "procedure_outputs": transcript.get("outputs", {}),
         "outputs": records,
         "actions": writes,
         "episode_activity": calls,

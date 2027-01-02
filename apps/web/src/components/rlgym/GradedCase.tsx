@@ -41,7 +41,8 @@ type Graded = CaseIdentity & {
   result: { outcome: { solved: boolean; passed: boolean }; score: number | null; process: { credit: number; available: number };
     efficiency: Record<string, unknown>; judge_family: string | null; steps: StepRow[];
     judge_requests?: { step: string; points: { rule: string; point: string }[]; credit: number | null; undecided?: string[] }[];
-    pending_judge?: string[]; rules_not_scored?: { rule: string; step: string; reason: string }[] };
+    pending_judge?: string[]; rules_not_scored?: { rule: string; step: string; reason: string }[];
+    fact_errors?: { fact: string; error: string }[] };
   trace?: Trace;
 };
 type Trace = {
@@ -215,6 +216,10 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
             parts are scored; the grading is completed when the judge decides.</p>}
           {notScored.length > 0 && <p>Not scored: {notScored.map((r) => `${r.rule} (step ${r.step}: ${r.reason})`).join('; ')}.</p>}
         </Message>
+        {!!g.result.fact_errors?.length && <Message kind="warning" title="Facts that could not be evaluated">
+          <ul>{[...new Map(g.result.fact_errors.map((e) => [`${e.fact}\u0000${e.error}`, e])).entries()]
+            .map(([key, { fact, error }]) => <li key={key}><b>{fact}</b> · {error}</li>)}</ul>
+        </Message>}
         {missing.length > 0 && <Table title="Items the agent must ask for" emptyText="Nothing is missing."
           rows={missing.map(([rule, facts]) => ({ id: rule, values: { rule, facts: facts.join(', ') || 'the item' } }))}
           columns={[{ id: 'rule', label: 'Rule that requires it', searchable: true }, { id: 'facts', label: 'Not in the case', searchable: true }]}

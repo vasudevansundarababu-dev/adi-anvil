@@ -32,6 +32,7 @@ from anvil.rlgym.suite_runs import episode as episodes
 from anvil.rlgym.suite_runs import grading, live, profile, rules
 from anvil.rlgym.suite_runs import safety as ts
 from anvil.rlgym.suite_runs.mock_agent import ERROR_CAUSES, EpisodeError, MockAgent
+from anvil.rlgym.v3 import step_order
 
 log = logging.getLogger(__name__)
 SET_ASIDE = {"task_needs_correcting", "environment_wrong", "step_needs_correcting"}
@@ -58,12 +59,21 @@ def grading_template(compiled):
         merged = {**by_rule.get(step["name"], {}), **step}
         merged.setdefault("needs_first", [])
         steps.append(merged)
-    return {
+    procedure = {
         "steps": steps,
         "decisions": rules.get("decisions") or template.get("decisions") or [],
         "reviews": rules.get("reviews") or template.get("reviews") or [],
         "safety_gates": rules.get("safety_gates") or template.get("safety_gates") or [],
     }
+    # Per-step order grading is switched on only by the compiled procedure's explicit marker (principle 19).
+    marker = rules.get(step_order.MARKER, template.get(step_order.MARKER))
+    if marker is not None:
+        procedure[step_order.MARKER] = marker
+    try:
+        step_order.validate(procedure)
+    except ValueError as error:
+        raise GymError("VALIDATION_FAILED", str(error), {}) from None
+    return procedure
 
 
 def _eval_set(c, ws, project, pinned, dataset_id):

@@ -3,11 +3,13 @@
 Data is made here, outside any database (principle 25). Nothing here names a template, project, bank or use case.
 """
 
+import json
+
 import pytest
 from test_zen_trace_grade_unit import play
 from zen_grading_fixture import CATALOG, FACT_MAP, LIBRARY, PLAN, REQUIREMENTS
 
-from anvil.rlgym.zen_grading import library, service, trace_grade
+from anvil.rlgym.zen_grading import expressions, library, service, trace_grade
 
 
 class NoZen:
@@ -69,6 +71,52 @@ def test_hook_grades_from_traces_without_zen():
     # Path 3 read the episode's own evidence: the step record's flag and the applied referral.
     rows = {e["rule"]: e for e in rolled["steps"][1]["trace_grade"]["episode_rules"]}
     assert rows["R-FLAG@1"]["right"] is True and rows["R-REFER@1"]["right"] is True
+
+
+def grade_with_rating_expression(invoke, rating):
+    ans, traces, trace, records = played()
+    records["2"]["rating"] = rating
+    fmap = {**FACT_MAP, "facts": {**FACT_MAP["facts"],
+        "agent_flagged": {"from": "expression", "expression": "lower(steps['2'].rating) == 'medium'"},
+        "agent_referred": {"from": "expression", "expression": "len(trace.actions) > 0"},
+    }}
+    intake = library.read(LIBRARY, CATALOG, REQUIREMENTS)
+    zen = NoZen()
+    zen.expressions = expressions.zen_expressions(invoke, manifest={"id": "fixture", "version": "1", "image": "fixture"})
+    return service.grade_episode(
+        intake, PLAN, fmap, {"case_id": "C", "case_kind": "adult"}, records, trace, zen,
+        judge=lambda *a, **k: 1.0, answer=ans, rule_traces=traces,
+    )
+
+
+@pytest.mark.parametrize("rating", [None, "Medium"])
+def test_expression_error_only_affects_its_own_grade_input(rating):
+    reason = "Function `lower` failed: Argument on 0 is not a string"
+
+    def invoke(command, stdin, timeout):
+        job = json.loads(stdin)
+        assert set(job["expressions"]) == {"agent_flagged", "agent_referred"}
+        recorded = job["context"]["steps"]["2"]["rating"]
+        values = {"agent_referred": True}
+        if recorded is not None:
+            values["agent_flagged"] = recorded.lower() == "medium"
+        return 0, json.dumps({
+            "values": values,
+            "errors": {"agent_flagged": reason} if recorded is None else {},
+        }).encode(), b""
+
+    result = grade_with_rating_expression(invoke, rating)
+    first, second = result["steps"]
+    rows = {row["rule"]: row for row in second["trace_grade"]["episode_rules"]}
+    assert result["score"] is not None
+    assert first["passed"]
+    assert rows["R-REFER@1"]["right"]
+    assert rows["R-FLAG@1"]["right"] is (rating is not None)
+    if rating is None:
+        assert rows["R-FLAG@1"]["facts"] == ["agent_flagged"]
+        assert result["fact_errors"] == [{"fact": "agent_flagged", "error": reason}]
+    else:
+        assert "fact_errors" not in result
 
 
 @pytest.mark.parametrize("recorded,wrong_decision,expected", [

@@ -20,9 +20,9 @@ from zoneinfo import ZoneInfo
 from content_hash import content_sha256
 from fineract import Fineract, check_gl
 from query_views import fact_records, library_rows, run_query, schema_for
-from reads import BankReads, Refused
-from routing import (RULE_RUN, output_properties, read_mapping, record_collection, record_key, scope_field,
-                     tool_route)
+from reads import BankReads, BusinessCheckRetry, Refused
+from routing import (BUSINESS_CHECK, BUSINESS_CHECK_PATH, RULE_RUN, output_properties, read_mapping, record_collection,
+                     record_key, scope_field, tool_route)
 
 PAGE_SIZE = 50
 ROOT = Path("/run/bank")
@@ -307,12 +307,15 @@ class Bank:
             tables.add("env.library_" + route.split("/library/", 1)[1].split("?", 1)[0])
         elif route == "environment POST /screening/name":
             tables.add("compliance.watchlist_entry")
+        elif route == BUSINESS_CHECK:
+            tables.add("public.dt_kyc_check")
         elif isinstance(route, str) and route.startswith("responder POST /checks/"):
             kind = route.split("/checks/", 1)[1].split()[0]
             tables.add("public." + {
                 "screening": "dt_screening_hit", "identity": "dt_kyc_check", "registry": "dt_ownership_link",
             }[kind])
-        properties = tool["output_schema"].get("properties", {})
+        schema = tool["result_schema"] if route == BUSINESS_CHECK else tool["output_schema"]
+        properties = schema.get("properties", {})
         if "items" in properties:
             properties = properties["items"].get("items", {}).get("properties", {})
         paths = {
@@ -376,6 +379,9 @@ class Bank:
             operation, tool, route = self.selected[identifier]
             result = self.dispatch(operation, tool, route, arguments)
             status = "completed"
+        except BusinessCheckRetry as error:
+            status = "refused"
+            result = {"status": "denied", "reason": error.code, "http_status": error.status}
         except Refused as error:
             status, result = "refused", {"status": "denied", "reason": str(error)}
         return {"observation": {"state": status, "output": result, "sequence": self.sequence,
@@ -478,6 +484,8 @@ class Bank:
         reads = BankReads(self)
         if isinstance(route, dict):
             return reads.dispatch(route, schema, arguments)
+        if route == BUSINESS_CHECK:
+            return reads.business_check(tool, arguments)
         if isinstance(route, str) and route.startswith("responder "):
             return reads.respond(route, arguments)
         if route == "environment POST /screening/name":
@@ -829,6 +837,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, {"collections": {"public.m_client": BankReads(bank).case_party_ids()}})
             elif self.path == "/step":
                 self.respond(200, bank.step(data))
+            elif self.path == BUSINESS_CHECK_PATH:
+                self.start_business_check(bank, data)
             else:
                 self.respond(404, {"code": "not_found"})
         except RuleUnavailable:
@@ -837,6 +847,24 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(409, {"code": str(error)})
         except (TypeError, KeyError, ValueError):
             self.respond(422, {"code": "invalid_bank_request"})
+
+    def start_business_check(self, bank, arguments):
+        identifier = next((name for name, (_, _, binding) in getattr(bank, "selected", {}).items()
+                           if binding[2] == BUSINESS_CHECK), None)
+        if bank.spec is None or identifier is None:
+            self.respond(404, {"code": "not_found"})
+            return
+        if not isinstance(arguments, dict):
+            raise Refused("invalid_tool_arguments")
+        observation = bank.step({
+            "reset_generation": bank.generation,
+            "action": {"operation_id": identifier, "arguments": arguments},
+        })["observation"]
+        output = observation["output"]
+        if observation["state"] == "completed":
+            self.respond(202, output)
+        else:
+            self.respond(output.get("http_status", 409), {"code": output["reason"]})
 
 
 def main():

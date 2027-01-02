@@ -681,7 +681,7 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
             case_level, parties = split
             item = {"case_id": case["case_id"], "case_kind": case["case_kind"], "facts": case_level,
                     "fact_errors": errors}
-            root = {"facts": item["facts"], "context": {"records": records}}
+            root = {"facts": item["facts"], "context": {"records": records}, "case_fact_errors": errors}
             resolving.append(root)
             if len(parties) > 1:
                 item["parties"] = [party_facts for party_facts, _ in parties]
@@ -695,15 +695,11 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
                 "facts": facts.case_facts(fmap, intake.catalog, records, errors=errors, prepare_script=prepare_script,
                                           case_labels=case_labels),
                 "fact_errors": errors}
-        root = {"facts": item["facts"], "context": {"records": records}}
+        root = {"facts": item["facts"], "context": {"records": records}, "case_fact_errors": errors}
         resolving.append(root)
         if has_producers:
             root.update(case_id=case["case_id"], rule_results=item.setdefault("rule_results", {}))
-        parties = (records.get(collection) or []) if collection else []
-        parties = [
-            row for row in ([parties] if isinstance(parties, dict) else parties)
-            if isinstance(row, dict)
-        ]
+        parties = facts.party_rows(records, party_shape, collection)
         if len(parties) > 1:
             item["parties"] = []
             for person in parties:
@@ -718,6 +714,8 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
     facts.resolve(fmap, intake.catalog, resolving, **resolve)
     if statuses is not None and statuses(out):
         facts.resolve(fmap, intake.catalog, resolving, **resolve)
+    for item in resolving:
+        item.get("parent", item)["case_fact_errors"].extend(item.get("expression_errors", ()))
     return out
 
 
@@ -1616,7 +1614,8 @@ def _environment_rows(trace):
 
 
 def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None,
-                  critical_failures=(), answer=None, rule_traces=None, calibrated_steps=None, pinned_case_facts=None):
+                  critical_failures=(), answer=None, rule_traces=None, calibrated_steps=None, pinned_case_facts=None,
+                  template=None):
     """Grade a finished episode against its pinned answer and rule traces."""
     require(answer is not None, "CONTENT_BLOCKED", "The episode has no pinned library answer and rule traces.")
     answer, unread = _readable_answer(answer, fmap, trace)
@@ -1632,7 +1631,8 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
     rolled = _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces,
                                 judge=judge, efficiency=efficiency, critical_failures=critical_failures,
                                 excluded={(g["step"], g["rule"]) for g in gaps + unread},
-                                calibrated_steps=calibrated_steps, pinned_case_facts=pinned_case_facts)
+                                calibrated_steps=calibrated_steps, pinned_case_facts=pinned_case_facts,
+                                template=template)
     if gaps or unread:
         rolled.setdefault("rules_not_scored", []).extend(gaps + unread)
     return rolled
@@ -1659,11 +1659,26 @@ def _readable_answer(answer, fmap, trace):
 
 def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces, *,
                        judge=None, efficiency=None, critical_failures=(), excluded=frozenset(), calibrated_steps=None,
-                       pinned_case_facts=None):
+                       pinned_case_facts=None, template=None):
     """The trace grader (contract zen-trace-grader.v1): the answer and the traces, plus the episode's own evidence
     for record, action and timing rules (path 3). No rule table runs; ZEN's expression evaluator runs only when the
     fact map works an episode fact out as an expression, as it does today."""
+    from anvil.rlgym.v3 import step_order
     from anvil.rlgym.zen_grading import trace_grade
+
+    procedure, order = step_order.for_episode(
+        template, case.get("case_kind"), trace or {},
+        step_order.right_decision_from_answer(template, case.get("case_kind"), answer) if template else None,
+    )
+    by_name = None
+    if procedure is not template:
+        by_name = {step["name"]: step for step in procedure["steps"]}
+        associations = {step.get("name") or str(step["key"]): step for step in plan["steps"]}
+        plan = {**plan, "steps": [
+            {**associations.get(name, {"key": name, "name": name, "rules": []}),
+             "outcome": step["finishing"]}
+            for name, step in by_name.items()
+        ]}
 
     entries = fmap.get("facts") or {}
     episode_entries = {k: v for k, v in entries.items()
@@ -1687,11 +1702,12 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
     }
     sealed.update(trace_grade.catalog_run_facts(answer, intake.catalog, needed, evidence))
     evidence.update(sealed)
+    fact_errors = []
     if any(v.get("from") == "expression" for v in episode_entries.values()):
         run_item = {"facts": {**case_values, **evidence},
                     "context": {**env_rows, "trace": trace or {}, "steps": records_by_step or {}}}
-        facts.resolve({**fmap, "facts": episode_entries}, intake.catalog, [run_item],
-                      evaluate=getattr(run_zen, "expressions", None))
+        fact_errors = facts.resolve({**fmap, "facts": episode_entries}, intake.catalog, [run_item],
+                                    evaluate=getattr(run_zen, "expressions", None))
         evidence = {k: v for k, v in run_item["facts"].items() if k in episode_entries}
         evidence.update(sealed)
     mapping = plan.get(action_map.FIELD)
@@ -1725,9 +1741,12 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
                 if step["answer_credit"] == 1 and all(value == 1 for value in step["parts"].values()):
                     step["result"] = "pass"
     rolled = trace_grade.roll_up(graded, plan, case_kind=case.get("case_kind"),
-                                 critical_failures=critical_failures, efficiency=efficiency)
+                                 critical_failures=critical_failures, efficiency=efficiency,
+                                 procedure=by_name, order=order)
     if deferred:
         rolled["rules_not_scored"] = deferred
+    if fact_errors:
+        rolled["fact_errors"] = fact_errors
     rolled["graded_by"] = trace_grade.SCHEMA
     return rolled
 
@@ -2001,6 +2020,7 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
                            critical_failures=(base.get("outcome") or {}).get("critical_failures") or [],
                            answer=answer, rule_traces=rule_traces,
                            pinned_case_facts=case_values,
+                           template=pins.get("_template"),
                            calibrated_steps=set(judge_pins) if judge_pins is not None else None)
     rolled["judge_family"] = None
     for request in rolled.get("judge_requests") or []:

@@ -1,5 +1,25 @@
 # Build status
 
+## Compiled procedure order · A-617
+
+A compiled procedure that carries the explicit marker `order_grading: "per_step"`
+grades each step's order from the released prerequisites, case-kind routing,
+safety gates and human reviews; without the marker (K1 and every earlier
+release) grading is unchanged, whatever the template contains. A step is
+optional only when the case's pinned right answer is one of its `skip_when`
+decisions (#96); the agent's own decision never waives a step, so a wrong skip
+leaves a required step uncompleted, which earns neither order nor result
+credit. Evaluator 8 still fails a run with no plan or with unplanned writes.
+`skip_when` must be a list of the procedure's decision names. An order failure
+is recorded on the affected step and keeps its separate answer credit.
+
+## Expression fact errors · A-614
+
+An offline ZEN expression error leaves that fact missing and records its reason on
+the graded case. Independent facts remain available for scoring. Dataset checks
+attach expression diagnostics to the affected case. An invalid evaluator reply
+or a failed batch still blocks evaluation.
+
 ## Live call shape · Run 20
 
 Live Run 20 (Sonnet 5.5, K1) scored 0 because every tool call was refused: the model put

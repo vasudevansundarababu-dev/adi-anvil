@@ -320,7 +320,7 @@ def check_map(fact_map, catalog, derived=None, *, run_zen=None):
             problems += [{"fact": f, "problem": "Both mapped and listed as not mapped."}
                          for f in left if f in (fact_map.get("facts") or {})]
     if "party" in fact_map and party_shape(fact_map) is None:
-        problems.append({"fact": "party", "problem": "The party block is {collection, key, links}."})
+        problems.append({"fact": "party", "problem": "The party block is {collection, key, links, where?}."})
     from anvil.rlgym.zen_grading import expressions
 
     problems += [{"fact": "calendar", "problem": p} for p in expressions.check_calendar(fact_map.get("calendar"))]
@@ -350,7 +350,7 @@ def _check_expr(node):
 
 
 def party_shape(fact_map):
-    """The map's party block ({collection, key, links}), or None."""
+    """The map's party block ({collection, key, links, where?}), or None."""
     shape = fact_map.get("party")
     if not (isinstance(shape, dict) and isinstance(shape.get("collection"), str) and shape["collection"]
             and isinstance(shape.get("key"), str) and shape["key"]):
@@ -358,7 +358,21 @@ def party_shape(fact_map):
     links = shape.get("links") or {}
     if not (isinstance(links, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in links.items())):
         return None
-    return {"collection": shape["collection"], "key": shape["key"], "links": links}
+    where = shape.get("where", {})
+    if not isinstance(where, dict) or not all(isinstance(key, str) for key in where):
+        return None
+    return {"collection": shape["collection"], "key": shape["key"], "links": links, "where": where}
+
+
+def party_rows(records, shape, party_collection=None):
+    """Select parties consistently for fact evaluation and answer identities."""
+    collection = shape["collection"] if shape else party_collection
+    rows = (records.get(collection) or []) if collection else []
+    where = shape["where"] if shape else None
+    return [
+        row for row in ([rows] if isinstance(rows, dict) else rows)
+        if isinstance(row, dict) and _matches(row, where)
+    ]
 
 
 def party_view(records, shape, row):
@@ -384,8 +398,7 @@ def by_party(fact_map, catalog, records, *, errors=None, prepare_script=None, ca
         return None
     case = case_facts(fact_map, catalog, records, errors=errors, entries=lambda e: not e.get("party"),
                       prepare_script=prepare_script, case_labels=case_labels)
-    rows = records.get(shape["collection"]) or []
-    rows = [r for r in ([rows] if isinstance(rows, dict) else rows) if isinstance(r, dict)]
+    rows = party_rows(records, shape)
     if not rows:
         customer = case_facts(fact_map, catalog, {**records, shape["collection"]: []}, errors=errors,
                               entries=lambda e: e.get("party") and e.get("customer_when_no_party"),
@@ -825,6 +838,8 @@ def resolve(fact_map, catalog, items, *, derived=None, evaluate=None, value_rule
     calendar = expressions.calendar_context(fact_map.get("calendar"))
     many = frozenset(f for f, c in catalog.items() if c.get("cardinality") == "many")
     errors = []
+    for item in items:
+        item.pop("expression_errors", None)
     for layer in layers:
         exprs = {f: nodes[f][1] for f in layer if nodes[f][0] == "expression"}
         for f in layer:
@@ -854,7 +869,10 @@ def resolve(fact_map, catalog, items, *, derived=None, evaluate=None, value_rule
                     if value is not None:
                         item["facts"][f] = value
                 for f, message in (reply.get("errors") or {}).items():
-                    errors.append({"fact": f, "error": message})
+                    item["facts"].pop(f, None)
+                    error = {"fact": f, "error": message}
+                    item.setdefault("expression_errors", []).append(error)
+                    errors.append(error)
     return errors
 
 

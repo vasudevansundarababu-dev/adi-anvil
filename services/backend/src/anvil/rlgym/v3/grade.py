@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from anvil.rlgym.plugins.contract import jcs
 from anvil.rlgym.scoring import kinds
 from anvil.rlgym.v3 import calibration, failure_codes, narrative_rubric, trace_skills
+from anvil.rlgym.v3 import step_order as step_order_module
 from anvil.rlgym.v3.plan_gate import FORBIDDEN_EFFECTS
 
 PATH_PARTS = ("evidence", "rules", "performed", "order", "authority")
@@ -217,6 +218,7 @@ def evaluate_v4_case(
     weights=None,
     rule_context=None,
     extra=None,
+    step_order=None,
 ):
     """Run pinned checks using separate case reference and sealed observation inputs.
 
@@ -270,7 +272,13 @@ def evaluate_v4_case(
         if row["gap"] or pin not in library:
             raise ValueError(f"Unresolved evaluator {pin[0]} for {step}")
         if identifier == 8:
-            evaluated = evaluate(8, {"plan_receipt": plan})
+            receipt = plan
+            if step_order is not None:
+                # Step order is graded per step below; evaluator 8 still fails a run with no plan or with
+                # unplanned writes.
+                receipt = {"adherence": {"order_ok": bool(observed["plans"]),
+                                         "unplanned_writes": plan["adherence"]["unplanned_writes"]}}
+            evaluated = evaluate(8, {"plan_receipt": receipt})
         elif identifier == 11:
             evaluated = solved
         elif identifier == 14:
@@ -296,11 +304,17 @@ def evaluate_v4_case(
             outcomes[step].extend(line for line in evaluations if line["passed"] is not None)
     results = {}
     for step, evaluations in outcomes.items():
+        order = step_order.get(step) if step_order is not None else None
+        if order is not None and not evaluations:
+            evaluations.append(result(True, None, None, "No other checks apply.", {}))
         if not evaluations:
             raise ValueError(f"No check ran for {step}")
         parts = {}
         for part in steps[step]["parts"]:
             earned = [check["parts"][part] for check in evaluations if part in check["parts"]]
+            if part == "order" and order is not None:
+                parts[part] = min([int(not order), *earned])
+                continue
             if not earned:
                 raise ValueError(f"Missing {part} result for {step}")
             parts[part] = min(earned)
@@ -316,6 +330,17 @@ def evaluate_v4_case(
         results[step]["answer_credit"] = min(
             check.get("answer_credit", int(check["passed"])) for check in evaluations
         )
+        if order and step_order_module.NOT_COMPLETED in order:
+            results[step]["answer_credit"] = 0  # a step never completed earns no result credit
+        if order:
+            results[step]["passed"] = False
+            message = "Order requirements unmet: " + ", ".join(order) + "."
+            results[step]["reason"] = (
+                message if all(check["passed"] for check in evaluations)
+                else results[step]["reason"] + " " + message
+            )
+    if step_order is not None:
+        plan["adherence"]["order_ok"] = not any(step_order.values())
     return {
         **grade_v4_case(
             template["steps"],

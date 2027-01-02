@@ -17,6 +17,7 @@ from anvil.rlgym.zen_grading import expressions, facts, grader, library
 
 needs_zen = pytest.mark.skipif(not zen_available(), reason="The offline ZEN verifier image is not built here")
 FIXTURE = json.loads((pathlib.Path(__file__).parent / "fixtures/zen_grading_aggregate_facts.json").read_text())
+FAKE_MANIFEST = {"id": "fixture", "version": "1", "image": "fixture"}
 
 
 def _catalog(ids, availability="case_data"):
@@ -66,8 +67,24 @@ def test_an_absent_expression_value_leaves_only_its_fact_unknown():
 @needs_zen
 def test_zen_expression_error_is_distinct_from_a_null_result():
     evaluate = expressions.zen_expressions()
-    with pytest.raises(GymError, match="could not evaluate expression fact invalid"):
-        evaluate([{"expressions": {"invalid": "not-valid("}, "context": {}}])
+    [reply] = evaluate([{"expressions": {"invalid": "not-valid(", "absent": "null", "valid": "2"}, "context": {}}])
+    assert reply["values"] == {"absent": None, "valid": 2}
+    assert set(reply["errors"]) == {"invalid"} and reply["errors"]["invalid"]
+
+
+@pytest.mark.parametrize("reply", [
+    {"values": {}, "errors": {}},
+    {"values": {"a": 1}, "errors": {"a": "duplicate"}},
+    {"values": {"a": 1}, "errors": {"extra": "unexpected"}},
+    {"values": {}, "errors": {"a": None}},
+])
+def test_expression_batch_rejects_invalid_fact_results(reply):
+    def invoke(command, stdin, timeout):
+        return 0, json.dumps(reply).encode(), b""
+
+    evaluate = expressions.zen_expressions(invoke, manifest=FAKE_MANIFEST)
+    with pytest.raises(GymError, match="offline ZEN"):
+        evaluate([{"expressions": {"a": "1"}, "context": {}}])
 
 
 def _fake_evaluate(jobs):
@@ -100,6 +117,30 @@ def test_chained_facts_run_in_dependency_order_and_cycles_are_refused():
     assert any("cycle" in p["problem"] and "one" in p["problem"] for p in problems)
     with pytest.raises(facts.FactMapError):
         facts.resolve(loop, catalog, [item], evaluate=_fake_evaluate)
+
+
+def test_expression_errors_are_reported_only_on_the_affected_case():
+    from anvil.rlgym.zen_grading import service
+
+    intake = library.read(LIBRARY, CATALOG, REQUIREMENTS)
+    fmap = {**FACT_MAP, "facts": {**FACT_MAP["facts"],
+        "proof_age_days": {"from": "expression", "expression": "records.age"},
+    }}
+
+    def evaluate(jobs):
+        return [
+            {"values": {}, "errors": {"proof_age_days": "Could not read age"}}
+            if "age" not in job["context"]["records"]
+            else {"values": {"proof_age_days": job["context"]["records"]["age"]}, "errors": {}}
+            for job in jobs
+        ]
+
+    cases = [case("missing"), {**case("present"), "records": {"age": 30}}]
+    missing, present = service._case_inputs(intake, fmap, cases, evaluate)
+    assert "proof_age_days" not in missing["facts"]
+    assert missing["fact_errors"] == [{"fact": "proof_age_days", "error": "Could not read age"}]
+    assert present["facts"]["proof_age_days"] == 30
+    assert present["fact_errors"] == []
 
 
 def test_library_derived_facts_are_worked_out_without_a_map_entry():
@@ -303,7 +344,7 @@ def test_failed_expression_batch_refuses_the_entire_evaluation(failure):
             return 137, b"", b""
         return 0, b"invalid" if failure == "bad_json" else b"", b""
 
-    evaluate = expressions.zen_expressions(invoke, batch=1)
+    evaluate = expressions.zen_expressions(invoke, batch=1, manifest=FAKE_MANIFEST)
     with pytest.raises(GymError, match="offline ZEN") as failure_info:
         evaluate([{"expressions": {"a": "1"}, "context": {}},
                   {"expressions": {"b": "2"}, "context": {}}])
@@ -322,7 +363,7 @@ def test_expression_batches_keep_the_full_context(monkeypatch):
         return 0, b'{"values":{"result":1},"errors":{}}\n', b""
 
     monkeypatch.setattr(expressions, "MAX_BATCH_BYTES", 350)
-    assert len(expressions.zen_expressions(invoke)(jobs)) == len(jobs)
+    assert len(expressions.zen_expressions(invoke, manifest=FAKE_MANIFEST)(jobs)) == len(jobs)
     assert delivered == jobs
 
 
@@ -512,7 +553,7 @@ def test_expressions_stop_at_the_checks_runs_overall_budget(monkeypatch):
         return 0, b'{"values":{"a":1},"errors":{}}\n', b""
 
     monkeypatch.setattr(expressions, "time", SimpleNamespace(monotonic=lambda: now))
-    evaluate = expressions.zen_expressions(invoke)
+    evaluate = expressions.zen_expressions(invoke, manifest=FAKE_MANIFEST)
     evaluate.start(5)
     now += 10  # Other check work does not consume the expression budget.
     jobs = [{"expressions": {"a": "1"}, "context": {}}]

@@ -14,6 +14,7 @@ from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.scoring.basic_evaluators import PARTS, evaluate
 from anvil.rlgym.suite_runs.live import HARNESS
 from anvil.rlgym.suite_runs.mock_agent import ERROR_CAUSES
+from anvil.rlgym.v3 import step_order
 from anvil.rlgym.v3.grade import evaluate_v4_case, grade_v4_case
 
 JUDGE, CUSTOM = 13, 15
@@ -399,6 +400,9 @@ def grade(
     """Grade a finished episode. Returns the case result and one row per applicable step. `spec` (the environment's
     operations) and `refs` (`case_refs`) let the safety checks tell checks and other cases' records apart."""
     facts, choices = citable_facts(transcript, keys)
+    template, order = step_order.for_episode(
+        template, case_kind, transcript, step_order.right_decision_from_reference(template, reference),
+    )
     steps = {step["name"]: step for step in applicable_steps(template, case_kind)}
     efficiency = {}
     extra, observations, scored_by = judge_results(mapping, transcript, judge, steps, efficiency)
@@ -413,6 +417,7 @@ def grade(
         weights=weights,
         rule_context=rule_context,
         extra=extra,
+        step_order=order,
     )
     evaluators = {}
     for row in mapping:
