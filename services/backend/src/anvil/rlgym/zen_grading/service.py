@@ -1959,6 +1959,17 @@ def pinned_answer(ctx, run, pin, episode, transcript):
     return (answer, traces) if answer is not None else (None, None)
 
 
+def in_force_answer(answer, case_id, transcript, plan, intake, fmap):
+    """Decision #120: grading applies #110 to the stored answer it loads, at the case clock the episode was assigned
+    (the transcript's `assignment_clock`), with make_case's own rules (answers.in_force_rows). A no-op for an answer computed
+    with #110, or an episode with no clock."""
+    from anvil.rlgym.zen_grading import answers
+
+    return answers.in_force_rows(answer, answers.clock_case(case_id, (transcript or {}).get("assignment_clock")), plan,
+                            {rule.key: rule for rule in intake.rules}, fmap, intake.many,
+                            getattr(intake, "effective", None), known_gap_rules(intake, fmap))
+
+
 def run_result(ctx, run, episode, transcript, base, agent_family, clients, configured, *, version=1, run_zen=None,
                deterministic_only=False):
     """Grade a played episode from the bank's library with the eval plan and fact map the run's suite pinned, keep it,
@@ -1986,6 +1997,7 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
                               run_ref={"run_id": str(run.get("id")), "episode_id": str(episode["id"]),
                                        "case_id": episode["case_id"]}, settled=settled, pinned=judge_pins)
     intake = _intake(lib)
+    answer = in_force_answer(answer, episode["case_id"], transcript, plan_row["plan"], intake, fmap["fact_map"])
     case_values = None
     if trace_grade.RUN_FACT_SOURCES.keys() & needed_facts(intake, plan_row["plan"], fmap["fact_map"]):
         if episode.get("kind") == "safety":
