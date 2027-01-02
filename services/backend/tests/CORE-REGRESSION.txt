@@ -54,9 +54,12 @@ tests/unit/test_req_i4_dataset_safety.py
 # runs-mock
 tests/unit/test_grader_step5_run_wiring.py
 tests/unit/test_suite_run_bank_lifetime.py
+tests/unit/test_parallel_suite_cases_unit.py
+tests/e017/test_parallel_suite_cases.py  # skips without E017_DB=1 (a disposable database)
 
 # runs-live
 tests/e017/test_e017_concurrency.py
+tests/unit/test_provider_retry_unit.py
 tests/unit/test_a597_run_sets.py
 tests/unit/test_a605_live_estimate.py
 tests/unit/test_req_g1_live_suite_runs_pure.py

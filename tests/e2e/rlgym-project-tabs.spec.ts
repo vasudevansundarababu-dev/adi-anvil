@@ -106,12 +106,14 @@ test('Task and Rules are read-only, and Run creates a named suite and starts a n
             dataset_version: 4, environment_name: 'environment-fixture v1', cases: 3, case_kinds: ['adult'],
             trust_and_safety: 'Not included in this suite', trust_and_safety_included: false }] : [],
           max_attempts: 9,
+          max_parallel: 4,
+          parallel_step: 5,
           mock_models: [{ key: 'mock:scripted', label: 'Mock model · scripted (synthetic)',
             mock: { mode: 'scripted' } }],
           live_models: [],
         });
       case `${projectPath}/suite-runs/set-preview`:
-        expect(request.postDataJSON()).toEqual({ suite_version_id: suite.id, attempts: 2,
+        expect(request.postDataJSON()).toEqual({ suite_version_id: suite.id, attempts: 2, parallel: 1,
           models: [{ mock: { mode: 'scripted' } }] });
         return respond({ suite_version_id: suite.id, attempts: 2, price_limit_usd: null, total_max_usd: '0.00',
           paid: false, trust_and_safety: 'Not included in this suite', blockers: [], confirm: 'c'.repeat(64),

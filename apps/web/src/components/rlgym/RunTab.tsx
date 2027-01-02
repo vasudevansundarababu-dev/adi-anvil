@@ -14,7 +14,7 @@ import { ACTIVE, Compare, modelLabel, progressText, type Run, scoreText, usePoll
 import type { SuiteChoice } from './RunArea';
 
 /** Run (owner's design, 1 Jan 2027): New run (suite, models with an active live approval, run name, number of
- *  attempts 1 to 9, the estimated cost checked against each model's approved limit, Start) and the project's runs
+ *  attempts 1 to 9, cases at a time per model in fives (1 = 5, 2 = 10; owner, 2 Jan 2027), the estimated cost checked against each model's approved limit, Start) and the project's runs
  *  (model, records, progress, running scores, PDF) with compare. Pressing Start after seeing the estimate is the
  *  owner's confirmation; Start is offered only when every chosen model is within its approved limit. Each model runs
  *  as its own run, side by side. */
@@ -25,9 +25,11 @@ type Choices = {
   mock_models: { key: string; label: string; mock: Record<string, string> }[];
   live_models: { key: string; label: string; system_id: string; version: number; approval: Limits }[];
   max_attempts: number;
+  max_parallel?: number;
+  parallel_step?: number;
 };
 type Preview = {
-  suite_version_id: string; attempts: number; total_max_usd: string; paid: boolean; blockers: string[];
+  suite_version_id: string; attempts: number; parallel?: number; cases_at_a_time?: number; total_max_usd: string; paid: boolean; blockers: string[];
   confirm: string; trust_and_safety: string;
   models: { key: string; label: string; paid: boolean; episodes: { cases: number; safety: number; total: number };
     judge: { used: boolean; label: string; model?: string };
@@ -53,18 +55,22 @@ function NewRun({ base }: { base: string }) {
   const [name, setName] = useState('');
   const [models, setModels] = useState<string[]>([]);
   const [attempts, setAttempts] = useState('1');
+  const [parallel, setParallel] = useState('1');
   const [seen, setSeen] = useState<Preview | null>(null);
   const [issue, setIssue] = useState('');
   const [pending, setPending] = useState(false);
   const data = choices.data;
   const max = data?.max_attempts ?? 9;
+  const maxParallel = data?.max_parallel ?? 4;
+  const step = data?.parallel_step ?? 5;
   const valid = Boolean(suite) && models.length > 0 && /^\d+$/.test(attempts) && Number(attempts) >= 1
-    && Number(attempts) <= max;
+    && Number(attempts) <= max && /^\d+$/.test(parallel) && Number(parallel) >= 1 && Number(parallel) <= maxParallel;
 
   function body() {
     return {
       suite_version_id: suite,
       attempts: Number(attempts),
+      parallel: Number(parallel),
       models: models.map((key) => {
         const mock = data?.mock_models.find((m) => m.key === key);
         if (mock) return { mock: mock.mock };
@@ -116,6 +122,9 @@ function NewRun({ base }: { base: string }) {
         {chosen.trust_and_safety_included ? chosen.trust_and_safety_name ?? 'included' : 'not included'}</small></p>}
       <TextBox id="run-name" label="Run name" value={name} onChange={setName} limit={80} />
       <NumberBox id="run-attempts" label="Number of attempts" value={attempts} onChange={setAttempts} min={1} max={max} />
+      <NumberBox id="run-parallel" label="Cases at a time, in fives" value={parallel} onChange={setParallel} min={1}
+        max={maxParallel} help={`1 means ${step} cases at a time for each model, 2 means ${2 * step}.${
+          /^\d+$/.test(parallel) && Number(parallel) >= 1 ? ` Now: ${Number(parallel) * step} at a time.` : ''}`} />
       <Table title="Models" emptyText="No model has an active live approval."
         rows={[...(data?.live_models ?? []).map((m) => ({ id: m.key, values: { model: m.label, cost: '', limit:
           `$${m.approval.remaining_usd} left · $${m.approval.per_run_cap_usd} per run`, state: '' } })),

@@ -94,9 +94,9 @@ def test_nothing_paid_starts_without_the_matching_confirmation(pinned, monkeypat
     out = runs.start_set(_ctx(), "prj", _body(SCRIPTED, PAID, limit="2", confirm=seen["confirm"],
                                                paid_confirmed=True))
     assert [r for r, _ in started] == [
-        {"suite_version_id": SUITE, "attempts": 1, "model": "mock", "mock": {"mode": "scripted"}},
+        {"suite_version_id": SUITE, "attempts": 1, "parallel": 1, "model": "mock", "mock": {"mode": "scripted"}},
         # The live member is admitted again through its own approval and confirmation (G1).
-        {"suite_version_id": SUITE, "attempts": 1, "model": PAID["model"], "confirm": "member-confirm"},
+        {"suite_version_id": SUITE, "attempts": 1, "parallel": 1, "model": PAID["model"], "confirm": "member-confirm"},
     ]
     assert len(out["runs"]) == 2 and len({extra["run_set"]["id"] for _, extra in started}) == 1
     assert started[0][1]["run_set"]["price_limit_usd"] == "2.00"
@@ -242,3 +242,18 @@ def test_the_top_bar_lists_every_projects_current_runs_with_running_scores(monke
     assert items[0]["scores"] == {"cases_graded": 3} and items[1]["scores"] is None
     assert "r.workspace_id=%s" in seen[0][0] and seen[0][1][0] == "ws"  # this workspace's runs only
     assert "pins" not in items[0]  # the summary, not the pins
+
+
+def test_cases_at_a_time_reaches_every_models_run_and_is_checked_first(pinned, monkeypatch):
+    seen = runs.preview_set(_ctx(), "prj", _body(SCRIPTED, parallel=2))
+    assert (seen["parallel"], seen["cases_at_a_time"]) == (2, 10)
+    started = []
+    monkeypatch.setattr(runs, "start", lambda ctx, project, request, extra=None: started.append(request)
+                        or {"id": "run-1", "number": 1})
+    runs.start_set(_ctx(), "prj", _body(SCRIPTED, parallel=2, confirm=seen["confirm"]))
+    assert [r["parallel"] for r in started] == [2]
+    assert runs.preview_set(_ctx(), "prj", _body(SCRIPTED))["confirm"] != seen["confirm"]
+    for bad in (0, 5, "2", 1.5):
+        with pytest.raises(GymError) as refused:
+            runs.preview_set(_ctx(), "prj", _body(SCRIPTED, parallel=bad))
+        assert refused.value.code == "VALIDATION_FAILED"

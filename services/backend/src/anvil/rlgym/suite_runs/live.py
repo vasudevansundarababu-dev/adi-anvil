@@ -143,15 +143,39 @@ class JudgeGate:
         require(held is not None, "LIVE_CAP", "The judge approval's per-run or total cap would be crossed.")
         if self._inner is None:
             self._inner = providers.live_judge(self.family, self.model)
+        from anvil.rlgym.live import pacing
+
+        retries = []
+
+        def call():
+            if retries:
+                # A resend after a 429, an overload or a server error: the gate and the approval must still stand.
+                require(live_enabled(), "LIVE_DISABLED", "Live provider calls are disabled: the judge was not called.")
+                with system_scope(self.ws) as c:
+                    self._approval(c)
+            return self._inner.complete(system, user)
+
+        def write_retries():
+            # Each resend is in the call ledger with the episode, at no cost: the provider refused it.
+            with system_scope(self.ws) as c:
+                for r in retries:
+                    approvals.record(c, self.ws, a, "judge", "error", cost=Decimal(0), run_id=self.run_id,
+                                     episode_id=episode, note=f"judge retry: {r['reason']}, waited {r['waited_s']} s")
+
         try:
-            text = self._inner.complete(system, user)
-        except Exception as error:  # noqa: BLE001 - possibly sent: charged at its ceiling, never retried
+            # No pacing here (as before); a rate limit waits for this judge only, on its own key.
+            text = pacing.send(self.provider, None, call, retries=retries, shared_hold=False)
+        except Exception as error:  # noqa: BLE001 - possibly sent: charged at its ceiling, never retried further
+            if retries:
+                write_retries()
             with system_scope(self.ws) as c:
                 approvals.record(c, self.ws, a, "judge", "ambiguous", cost=worst, run_id=self.run_id,
                                  episode_id=episode, note=f"judge call failed: {type(error).__name__}",
                                  reservation=held)
             raise GymError("LIVE_AMBIGUOUS", "The judge call did not answer; it is counted at its maximum cost.") \
                 from None
+        if retries:
+            write_retries()
         usage = getattr(self._inner, "last_usage", {}) or {}
         done = SimpleNamespace(tokens_in=int(usage.get("judge_tokens_in") or 0),
                                tokens_out=int(usage.get("judge_tokens_out") or 0),
@@ -731,6 +755,9 @@ class LiveAgent:
         self.family = maker_family(line["provider"], line["model_id"])
         self.config = {"system_id": line["system_id"], "version": line["version"]}
         self.episode_id = None
+        # Set per episode by the run's worker (`service._episode_agent`): called before every model call is sent, so a
+        # cancelled or failed run sends nothing more. None: no check.
+        self.before_dispatch = None
 
     def record(self):
         return {
@@ -760,7 +787,7 @@ class LiveAgent:
         seconds = float(params.get("episode_timeout_s") or DEFAULT_EPISODE_SECONDS)
         deadline = started + seconds
         caller = live.LiveCaller(self.gateway, self.ws, self.run_id, self.episode_id, self._model(),
-                                 deadline=deadline)
+                                 deadline=deadline, before_dispatch=self.before_dispatch)
         names = {s["name"] for s in template["steps"]}
         reviews = {r["name"] for r in template.get("reviews") or []}
         gates = {g["name"] for g in template.get("safety_gates") or []}
@@ -876,6 +903,16 @@ class LiveAgent:
         if log.get("ran_out_of_tool_calls") and final is None:
             raise EpisodeError("tool_limit", "The model ran out of tool calls.")
         out["conversation"] = log
+        retried = list(getattr(caller, "retry_events", ()) or ())
+        if retried:
+            # Calls sent again after a 429, an overload or a server error (owner, 2 Jan 2027): only that call was
+            # resent, never the conversation or its tool calls. Each retry is also in the call ledger at cost 0.
+            causes = {}
+            for event in retried:
+                causes[str(event.get("status"))] = causes.get(str(event.get("status")), 0) + 1
+            out["provider_retries"] = {"count": len(retried), "by_status": causes,
+                                       "retries": [{k: e.get(k) for k in ("status", "waited_s", "retry_after")}
+                                                   for e in retried]}
         if attribution.repairs:
             out["call_repairs"] = attribution.repairs
         out["efficiency"] = {
@@ -884,6 +921,11 @@ class LiveAgent:
             "tokens_in": caller.tokens_in + caller.cache_write_tokens + caller.cache_read_tokens,
             "tokens_out": caller.tokens_out,
             "time_ms": int((time.monotonic() - started) * 1000),
+            # Part of time_ms spent waiting for the provider's pacing slot or a 429 backoff (shared with the run's
+            # other episodes and runs on the same provider). Reported beside; it never changes a score.
+            "pacing_wait_ms": int(getattr(caller, "paced_s", 0) * 1000),
+            # Calls sent again after a 429, an overload or a server error; their waits are in pacing_wait_ms.
+            "provider_retries": len(getattr(caller, "retry_events", ()) or ()),
             "cost_usd": float(caller.cost),
             "cost_note": "Live model: every call is in the call ledger against the run's approval.",
         }

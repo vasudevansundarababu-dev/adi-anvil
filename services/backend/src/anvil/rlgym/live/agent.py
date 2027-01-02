@@ -202,6 +202,11 @@ class LiveCaller:
         self.tokens_in = self.tokens_out = 0
         self.cache_write_tokens = self.cache_read_tokens = 0
         self.cost = Decimal(0)
+        # Seconds this episode's calls waited for their provider slot or a 429 backoff (pacing): reported beside the
+        # episode's time, never part of a score.
+        self.paced_s = 0.0
+        # Every call this episode sent again after a 429, an overload or a server error ({status, waited_s, ...}).
+        self.retry_events = []
         # An hourly-priced endpoint is metered by wall time: each call costs the time since the previous one ended; the
         # first call also the run's unmetered time before this episode (`metered_for_s`, never below HF's bill).
         self._last = time.monotonic() - float(metered_for_s or 0.0)
@@ -294,6 +299,7 @@ class LiveCaller:
             if self.deadline is not None and seconds >= remaining():
                 raise EpisodeDeadline("episode deadline reached while waiting for provider pacing")
             time.sleep(seconds)
+            self.paced_s += seconds
 
         est_in = sum(len(m["content"]) for m in messages) // 3 + 50  # conservative token estimate
         with system_scope(self.ws) as c:
@@ -329,10 +335,14 @@ class LiveCaller:
             )
         provider = self.model["provider"]
         model_rpm = self.live.get("rpm")
-        refusals = []  # E-017: 429 / overload answers paced and sent again (cost 0, in the ledger)
+        refusals = []  # E-017: 429 / overload / server-error answers sent again (cost 0, in the ledger)
 
         def dispatch():
             seconds = call_timeout()
+            if refusals:
+                # A resend: the approval must still stand (the call's ceiling stays reserved across its retries).
+                with system_scope(self.ws) as c:
+                    self._approval(c)
             if self.before_dispatch:
                 self.before_dispatch(held)
             return self.gateway.complete(
@@ -358,6 +368,7 @@ class LiveCaller:
                 sleep=pace_sleep,
             )
         except Ambiguous as exc:
+            self.retry_events += refusals
             with system_scope(self.ws) as c:
                 self._record_retries(
                     c, a, refusals + list((exc.details or {}).get("retries") or ())
@@ -378,6 +389,7 @@ class LiveCaller:
             self.cost += worst
             raise
         except (GymError, TimeoutError) as exc:
+            self.retry_events += refusals
             with system_scope(self.ws) as c:
                 self._record_retries(c, a, refusals)
                 approvals.record(
@@ -393,6 +405,7 @@ class LiveCaller:
                     episode_try=self.episode_try,
                 )
             raise
+        self.retry_events += refusals
         now = time.monotonic()
         cost = approvals.call_cost(a, out, elapsed_s=now - self._last)
         self._last = now

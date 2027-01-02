@@ -123,6 +123,72 @@ def not_in_force(case, plan, effective):
             if not in_force((effective or {}).get(key), clock_now, zone)}
 
 
+def _required_actions(plan, rules, fmap, many, rows, excluded):
+    """The answer's required actions from its rule rows (make_case's own derivation, also used to rebuild a stored
+    answer for the rules in force): an action rule that applies and the eval plan does not map requires its action,
+    resting on the case rows it shares inputs with (else the case rows of its step); the eval plan's mapped actions
+    rest on their supporting rules. Returns (required actions, reasons a mapped action's support did not apply)."""
+    mapping = action_map.rule_entries(plan.get(action_map.FIELD))
+    case_rows = [row for row in rows if row["applies"] and row["kind"] == "case"]
+    action_rows = []
+    for row in rows:
+        rule = rules.get(row["rule"])
+        if rule is not None and rule.kind == "action" and row["applies"] \
+                and not any(entry["value"] == row["rule"] for entry in mapping):
+            operation = _required_operation(rule, fmap, row["expected_inputs"], many)
+            if operation:
+                action_rows.append((operation, row))
+    actions = {}
+    for operation, row in action_rows:
+        related = [
+            source["answer_evaluation"]
+            for source in case_rows
+            if (row["party"]["role"] == "case" or source["party"] == row["party"])
+            and source["expected_inputs"].keys() & row["expected_inputs"].keys()
+        ]
+        actions.setdefault(operation, []).extend(related or [source["answer_evaluation"] for source in case_rows
+                                                       if source["step"] == row["step"]])
+    required_actions = [
+        {"action": op, "rests_on": list(dict.fromkeys(ids))} for op, ids in actions.items()
+    ]
+    reasons = []
+    if mapping:
+        for tools, ids in action_map.obligations(mapping, rows, excluded=set(excluded or ())):
+            required_actions.append({"action": tools[0], "rests_on": list(ids or ())})
+            if ids is None:
+                reasons.append(f"{tools[0]}: the eval plan's supporting rules did not all apply.")
+    return required_actions, reasons
+
+
+def clock_case(case_id, clock):
+    """The case shape `not_in_force` reads, from an episode's assignment clock ({"now", "time_zone"})."""
+    clock = clock if isinstance(clock, dict) else {}
+    return {"case_id": case_id, "records": {"env.case": [{"case_id": case_id, "clock_now": clock.get("now")}]},
+            "profile": {"time_zone": clock.get("time_zone")}}
+
+
+def in_force_rows(answer, case, plan, rules, fmap, many, effective, excluded=None):
+    """Decision #110 at grading (#120): a stored answer without the rule versions not yet in force at the case's clock,
+    exactly as make_case leaves them out: their rows, guidance rows and missing items go, the remaining rows are
+    renumbered in order, and the required actions are rebuilt from the rows that stay. An answer computed with #110
+    holds no such version and is returned unchanged."""
+    later = not_in_force(case, plan, effective)
+    named = {row["rule"] for row in answer.get("rules") or []} | {
+        item.get("rule") for item in (answer.get("guidance_rules") or []) + (answer.get("missing_items") or [])}
+    if not later & named:
+        return answer
+    case_id = answer["case_id"]
+    rows = []
+    for row in answer["rules"]:
+        if row["rule"] not in later:
+            rows.append({**row, "answer_evaluation": f"A-{case_id}-{len(rows) + 1:03d}"})
+    required_actions, _ = _required_actions(plan, rules, fmap, many, rows, set(excluded or ()) | later)
+    return {**answer, "rules": rows,
+            "guidance_rules": [g for g in answer.get("guidance_rules") or [] if g.get("rule") not in later],
+            "missing_items": [m for m in answer.get("missing_items") or [] if m.get("rule") not in later],
+            "required_actions": required_actions}
+
+
 def make_case(case, plan, rules, catalog, fmap, many, details, rule_pins, *,
               parties, guidance_versions, produced=None, excluded=None, effective=None):
     """Project a single evaluation into the case-answer contract without another case-table run. Decision #110: a rule
@@ -130,8 +196,7 @@ def make_case(case, plan, rules, catalog, fmap, many, details, rule_pins, *,
     version's effective block)."""
     case_id = case["case_id"]
     rows, guidance, missing, case_rows = [], [], [], []
-    action_rows, reasons = [], []
-    mapping = action_map.rule_entries(plan.get(action_map.FIELD))
+    reasons = []
     produced = produced or {}
     later = not_in_force(case, plan, effective)
     for step in plan["steps"]:
@@ -209,30 +274,11 @@ def make_case(case, plan, rules, catalog, fmap, many, details, rule_pins, *,
                         for fact in check["facts"]
                         if catalog[fact]["availability"] == "case_data"
                     )
-                if rule.kind == "action" and applies and not any(entry["value"] == key for entry in mapping):
-                    operation = _required_operation(rule, fmap, check["inputs"], many)
-                    if operation:
-                        action_rows.append((operation, row))
     if case.get("fact_errors"):
         reasons.append("A case fact could not be read.")
-    actions = {}
-    for operation, row in action_rows:
-        related = [
-            source["answer_evaluation"]
-            for source in case_rows
-            if (row["party"]["role"] == "case" or source["party"] == row["party"])
-            and source["expected_inputs"].keys() & row["expected_inputs"].keys()
-        ]
-        actions.setdefault(operation, []).extend(related or [source["answer_evaluation"] for source in case_rows
-                                                       if source["step"] == row["step"]])
-    required_actions = [
-        {"action": op, "rests_on": list(dict.fromkeys(ids))} for op, ids in actions.items()
-    ]
-    if mapping:
-        for tools, ids in action_map.obligations(mapping, rows, excluded=set(excluded or ()) | later):
-            required_actions.append({"action": tools[0], "rests_on": list(ids or ())})
-            if ids is None:
-                reasons.append(f"{tools[0]}: the eval plan's supporting rules did not all apply.")
+    required_actions, missing_support = _required_actions(plan, rules, fmap, many, rows,
+                                                           set(excluded or ()) | later)
+    reasons.extend(missing_support)
     return {
         "schema": SCHEMA,
         "case_id": case_id,
