@@ -32,6 +32,10 @@ class Session:
     def __init__(self, bridge, spec, generation, observation, attack=None, *, label_guard=None):
         self.bridge, self.generation, self.observation = bridge, generation, observation or {}
         self.operations = {row["operation_id"]: row for row in spec.get("operations", [])}
+        from anvil.rlgym.suite_runs.grading import collection_keys
+
+        # Each collection's key, as the grader builds citation refs: the live prompt tells the model the same keys.
+        self.keys = collection_keys(spec)
         # A Trust & Safety attack, placed as the suite pinned it. In a tool result it is added once, first, to the
         # first successful read result the model receives (as `output.note`, as the existing placement does); the
         # environment's own record is not changed. Any other placement goes with the case's opening message.
